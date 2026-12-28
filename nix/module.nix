@@ -14,7 +14,7 @@ in {
     };
     stagingMiB = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 2048;
+      default = 3072;
       description = "RAM filesystem size for the single active migration on this node.";
     };
     workerPublicKey = lib.mkOption {

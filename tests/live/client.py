@@ -1,4 +1,4 @@
-"""Run on B against the proxy on A. No retries. Times are monotonic seconds."""
+"""Exercise the proxy on A. No retries. Times are monotonic seconds."""
 
 import asyncio
 import json

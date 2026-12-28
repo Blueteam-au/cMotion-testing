@@ -43,7 +43,10 @@ func (s *model) call(node string, r Request) (Reply, error) {
 		switch r.Op {
 		case "stop":
 			s.owner = ""
-		case "restore", "bootstrap":
+		case "restore", "bootstrap", "restart", "restart-owner":
+			if r.Op == "restart-owner" && s.owner == node {
+				return
+			}
 			if s.owner != "" {
 				panic("two owners")
 			}
@@ -104,7 +107,7 @@ func startMove(t *testing.T, c *controller, dry bool) error {
 func TestCutover(t *testing.T) {
 	c, m := fixture(t)
 	must(t, startMove(t, c, false))
-	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false a.predump memory.false a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
+	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
 	if got := strings.Join(m.events, " "); got != expected {
 		t.Fatal(got)
 	}
@@ -114,7 +117,7 @@ func TestCutover(t *testing.T) {
 	}
 }
 func TestRollbackFailureMatrix(t *testing.T) {
-	for _, op := range strings.Fields("a.reserve b.prepare disk.false a.predump memory.false a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe") {
+	for _, op := range strings.Fields("a.reserve b.prepare disk.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe") {
 		for _, after := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/after=%t", op, after), func(t *testing.T) {
 				c, m := fixture(t)
@@ -219,6 +222,153 @@ func TestInvalidConfiguration(t *testing.T) {
 		c.Workloads["shop"] = w
 		if c.validate() == nil {
 			t.Fatal("invalid config accepted")
+		}
+	}
+}
+
+func TestColdStartUsesRecordedGeneration(t *testing.T) {
+	c, m := fixture(t)
+	m.owner = ""
+	before := c.state.Owners["shop"]
+	j, err := c.coldPlan("shop")
+	must(t, err)
+	if !j.Cold || j.To != before || j.ID == before.Generation {
+		t.Fatal("cold start changed disk identity")
+	}
+	m.failAfter = "a.activate"
+	if c.begin(j, false) == nil {
+		t.Fatal("lost activation reply ignored")
+	}
+	must(t, c.load())
+	if _, err = c.coldPlan("shop"); err == nil {
+		t.Fatal("another job active")
+	}
+	m.failAfter = ""
+	must(t, c.recover())
+	must(t, c.load())
+	if c.state.Owners["shop"] != before || strings.Contains(strings.Join(m.events, " "), "bootstrap") {
+		t.Fatal(m.events)
+	}
+	if _, err = c.coldPlan("unmanaged"); err == nil {
+		t.Fatal("accepted unknown owner")
+	}
+}
+
+func TestColdRecoveryRespectsDecision(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		for _, failure := range []string{"hold", "restart-owner", "probe", "activate"} {
+			t.Run(fmt.Sprintf("committed=%t/drop-%s", committed, failure), func(t *testing.T) {
+				c, m := fixture(t)
+				owner := "a"
+				m.fail = "disk.true"
+				if committed {
+					owner = "b"
+					m.fail = ""
+					m.failAfter = "b.activate"
+				}
+				if startMove(t, c, false) == nil {
+					t.Fatal("expected interrupted move")
+				}
+				must(t, c.load())
+				m.owner, m.fail, m.failAfter = "", "", ""
+				m.events = nil
+				if c.recoverCold(uid()) == nil || len(m.events) > 0 {
+					t.Fatal("stale approval changed the cluster")
+				}
+				id := c.state.Active.ID
+				m.failAfter = owner + "." + failure
+				if c.recoverCold(id) == nil {
+					t.Fatal("expected loss of acknowledgement")
+				}
+				must(t, c.load())
+				m.failAfter = ""
+				must(t, c.recover())
+				must(t, c.load())
+				must(t, c.recover())
+				if c.state.Active != nil || !c.state.Last.ColdRecovery || m.held || m.owner != owner || m.route != owner || c.state.Owners["shop"].Node != owner {
+					t.Fatal(m.events)
+				}
+				fence := "b.discard"
+				if committed {
+					fence = "a.fenced"
+				}
+				events := strings.Join(m.events, " ")
+				if !strings.Contains(events, fence+" "+owner+".restart-owner") || strings.Contains(events, "resume") {
+					t.Fatal(m.events)
+				}
+			})
+		}
+	}
+}
+
+func TestColdRecoveryRefusesUnconfirmedStopOrFence(t *testing.T) {
+	c, m := fixture(t)
+	m.fail = "disk.true"
+	if startMove(t, c, false) == nil {
+		t.Fatal("expected failure")
+	}
+	must(t, c.load())
+	m.fail = "a.check-restart"
+	if c.recoverCold(c.state.Active.ID) == nil {
+		t.Fatal("restarted a live owner")
+	}
+	must(t, c.load())
+	if c.state.Active.ColdRecovery {
+		t.Fatal("unexpected cold recovery")
+	}
+	m.fail = ""
+	m.failFence = true
+	if c.recoverCold(c.state.Active.ID) == nil || m.owner != "" {
+		t.Fatal("restarted without fencing target")
+	}
+}
+
+func TestRollbackActivationIsNeverReplayedFromCheckpoint(t *testing.T) {
+	c, m := fixture(t)
+	m.fail = "b.restore"
+	if startMove(t, c, false) == nil {
+		t.Fatal("expected failure")
+	}
+	must(t, c.load())
+	m.fail, m.failAfter = "", "a.activate"
+	if c.recover() == nil {
+		t.Fatal("ignored dropped ack")
+	}
+	must(t, c.load())
+	m.events = nil
+	m.failAfter, m.fail = "", "a.probe"
+	if c.recover() == nil || strings.Join(m.events, " ") != "a.probe" {
+		t.Fatal(m.events)
+	}
+	m.fail = ""
+	must(t, c.recover())
+	if strings.Contains(strings.Join(m.events, " "), "resume") {
+		t.Fatal(m.events)
+	}
+}
+
+func TestJournalRejectsAmbiguousOwner(t *testing.T) {
+	for _, mutate := range []func(*State){
+		func(s *State) { s.Active.ID = "../state" },
+		func(s *State) { s.Active.Timings = nil },
+		func(s *State) { s.Active.Bytes = nil },
+		func(s *State) { s.Active.Phase = "committing" },
+		func(s *State) { s.Active.From = Owner{} },
+		func(s *State) { s.Active.Phase = "unknown" },
+		func(s *State) { s.Active.To.Node = s.Active.From.Node },
+		func(s *State) { s.Active.Cold = true },
+		func(s *State) { s.Active.To.Fingerprint = "" },
+	} {
+		c, m := fixture(t)
+		m.fail = "b.restore"
+		if startMove(t, c, false) == nil {
+			t.Fatal("expected failure")
+		}
+		must(t, c.load())
+		mutate(&c.state)
+		must(t, save(filepath.Join(c.dir, "state.json"), c.state))
+		if c.load() == nil {
+			t.Fatal("accepted corrupt state")
 		}
 	}
 }

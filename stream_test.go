@@ -133,3 +133,26 @@ func TestLimit(t *testing.T) {
 		t.Fatal("relay did not limit transfer")
 	}
 }
+
+func TestSparseBaselineAndClearedBlock(t *testing.T) {
+	a, b := diskPair(t)
+	must(t, os.WriteFile(a.path, make([]byte, a.size), 0600))
+	f, err := os.OpenFile(a.path, os.O_RDWR, 0)
+	must(t, err)
+	defer f.Close()
+	for i, data := range [][]byte{{1}, {0}} {
+		_, err := f.WriteAt(data, 2*mib+17)
+		must(t, err)
+		var stream, wire bytes.Buffer
+		must(t, a.send(i == 1, &stream))
+		stat, err := relay(reader(stream.Bytes()), &wire, a.size)
+		must(t, err)
+		if stat.Bytes != mib {
+			t.Fatalf("sent %d bytes instead of one changed block", stat.Bytes)
+		}
+		must(t, b.receive(i == 1, reader(wire.Bytes())))
+		if !bytes.Equal(content(t, a.path), content(t, b.path)) {
+			t.Fatal("disk mismatch")
+		}
+	}
+}
