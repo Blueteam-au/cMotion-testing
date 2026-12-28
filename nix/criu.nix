@@ -4,5 +4,8 @@
 assert criu.version == "4.3.1";
 criu.overrideAttrs (previous: {
   pname = "c4-criu";
-  patches = (previous.patches or []) ++ [ ./criu-lazy-parents.patch ];
+  patches = (previous.patches or []) ++ [
+    ./criu-lazy-parents.patch
+    ./criu-freezer-poll.patch
+  ];
 })

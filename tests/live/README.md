@@ -4,7 +4,7 @@ Run this only on disposable, compatible x86-64 NixOS guests. The test controls D
 
 ## Prepare the lab
 
-Use two hosts with at least 4 vCPUs, 16 GiB RAM and 24 GiB encrypted storage. Keep both hosts in the same zone for comparison to the [recorded results](../../docs/validation.md). Use private IPv4 addresses. Allow SSH from the operator and A to B. Limit TCP 8080–8082 and 18080–18082 to the pair using an external firewall. The NixOS lab module opens those ports locally. Never expose this lab to the internet.
+Use two hosts with at least 4 vCPUs, 16 GiB RAM and 24 GiB encrypted storage. Keep both hosts in the same zone for comparison to the [recorded results](../../docs/validation.md). Use private IPv4 addresses. Allow SSH from the operator and A to B. The NixOS lab module opens TCP 8080–8085 and 18080–18085 locally. Restrict these ports to the pair using an external firewall and allow only the ports needed by the chosen projects. Never expose this lab to the internet.
 
 The operator needs Python 3.11+, SSH and two host aliases `a` and `b` in `lab.conf`, each with a verified host key and administrative login. The test script runs the writer on B and controls A from the workstation. Neither guest needs an unrestricted login to the other.
 
@@ -41,6 +41,10 @@ criu check --feature mem_dirty_track
 For the measured 16 GiB runs append `--subsecond-policy` to both configuration commands. This selects a 35 ms transfer target, a 700 ms overhead estimate and a 1,000 ms admission limit. Add `--stage-stopped` on both hosts to verify the frozen boundary before each resume. The settings are lab measurements, so qualify your own overhead and client budget independently. Changing the controller policy leaves the workload definition unchanged.
 
 To assess application tail latency during a cold baseline, compare a fresh run with `--baseline-disk-mibps 80` against an unrestricted run under the same cache and storage conditions. Keep the original per-request traces. This option paces only the initial disk payload.
+
+## Run the Compose lab
+
+Use separate disposable guests for this variant. Follow the same SSH and firewall setup above. Use the [Compose acceptance procedure](compose.md) in place of the single-service configuration and commands. The large projects require considerably more storage and memory.
 
 ## Run the workloads
 

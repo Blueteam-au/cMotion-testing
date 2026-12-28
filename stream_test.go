@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -134,6 +135,75 @@ func TestLimit(t *testing.T) {
 	}
 }
 
+func TestRelayPreservesMixedBoundaries(t *testing.T) {
+	var wire, got bytes.Buffer
+	var total int64
+	for i, size := range []int64{0, 1, eraBlockBytes - 1, eraBlockBytes, eraBlockBytes + 1, mib} {
+		p := packet{File: fmt.Sprintf("file%d", i), Length: size}
+		must(t, sendFile(&wire, p, bytes.NewReader(bytes.Repeat([]byte{byte(i)}, int(size)))))
+		total += size
+	}
+	must(t, writeLine(&wire, packet{End: true}))
+	s, err := relay(reader(wire.Bytes()), &got, total)
+	must(t, err)
+	if s.Bytes != total || s.Files != 6 || !bytes.Equal(got.Bytes(), wire.Bytes()) {
+		t.Fatal("relay changed frame content or length")
+	}
+	for _, cut := range []int{10, 100, eraBlockBytes, eraBlockBytes * 4, wire.Len() - 1} {
+		if _, err := relay(reader(wire.Bytes()[:cut]), io.Discard, total); err == nil {
+			t.Fatalf("accepted truncation at %d", cut)
+		}
+	}
+}
+
+func TestCorruptDiskBlockNeverReachesDevice(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		a, b := diskPair(t)
+		a.tracked, b.tracked, b.skipReadback = true, true, skip
+		var wire bytes.Buffer
+		must(t, a.send(false, &wire))
+		wire.Bytes()[eraBlockBytes/2] ^= 1
+		if err := b.receive(false, reader(wire.Bytes())); err == nil {
+			t.Fatal("accepted corrupt block")
+		}
+		if !bytes.Equal(content(t, b.path), make([]byte, b.size)) {
+			t.Fatal("corrupt block written before checksum verification")
+		}
+	}
+}
+
+func BenchmarkDiskStream(b *testing.B) {
+	src := diskCopy{path: filepath.Join(b.TempDir(), "source"), size: 32 * mib, tracked: true}
+	if err := os.WriteFile(src.path, bytes.Repeat([]byte{42}, int(src.size)), 0600); err != nil {
+		b.Fatal(err)
+	}
+	var wire bytes.Buffer
+	if err := src.send(false, &wire); err != nil {
+		b.Fatal(err)
+	}
+	// Replay the identical verified baseline for both policies. This isolates
+	// receiver work on a warm filesystem from the network and sender.
+	for _, mode := range []string{"readback", "stream"} {
+		b.Run(mode, func(b *testing.B) {
+			dst := filepath.Join(b.TempDir(), "target")
+			if err := os.WriteFile(dst, make([]byte, src.size), 0600); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(src.size)
+			var reread int64
+			for b.Loop() {
+				receiver := diskCopy{path: dst, size: src.size, tracked: true, skipReadback: mode == "stream"}
+				if err := receiver.receive(false, reader(wire.Bytes())); err != nil {
+					b.Fatal(err)
+				}
+				reread += receiver.readbackTime.Nanoseconds()
+			}
+			b.ReportMetric(float64(reread)/float64(b.N)/1e6, "readback-ms/op")
+		})
+	}
+}
+
 func TestSparseBaselineAndClearedBlock(t *testing.T) {
 	a, b := diskPair(t)
 	must(t, os.WriteFile(a.path, make([]byte, a.size), 0600))
@@ -154,5 +224,174 @@ func TestSparseBaselineAndClearedBlock(t *testing.T) {
 		if !bytes.Equal(content(t, a.path), content(t, b.path)) {
 			t.Fatal("disk mismatch")
 		}
+	}
+}
+
+func TestSparseBaselineCoversBoundaryAndMissingBlocks(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "sparse")
+	must(t, err)
+	defer file.Close()
+	must(t, file.Truncate(8*mib))
+	for _, off := range []int64{eraBlockBytes - 1, eraBlockBytes, 8*mib - 1} {
+		_, err = file.WriteAt([]byte{42}, off)
+		must(t, err)
+	}
+	must(t, file.Sync())
+	d := diskCopy{size: 8 * mib, path: file.Name(), tracked: true}
+	f, err := d.begin(false, os.O_RDONLY)
+	must(t, err)
+	defer f.Close()
+	// Simulate a missing nonzero block in the middle of a large hole.
+	d.sums[32] = sha256.Sum256([]byte("expected"))
+	selected := d.baselineBlocks(f)
+	for _, i := range []int{0, 1, 32, len(d.sums) - 1} {
+		if selected != nil && !selected[i] {
+			t.Fatalf("skipped block %d", i)
+		}
+	}
+}
+
+func TestDiskReadbackPolicy(t *testing.T) {
+	if (Policy{}).defaults().DiskVerification != "readback" || (Policy{DiskVerification: "off"}).validate() == nil {
+		t.Fatal("unexpected default or accepted unknown mode")
+	}
+	for _, mode := range []string{"readback", "stream"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b := diskPair(t)
+			b.skipReadback = mode == "stream"
+			for _, final := range []bool{false, true} {
+				var wire bytes.Buffer
+				must(t, a.send(final, &wire))
+				must(t, b.receive(final, reader(wire.Bytes())))
+				if b.skipReadback && (b.readbackTime != 0 || b.readbackBytes != 0) || !b.skipReadback && b.readbackBytes != b.size {
+					t.Fatalf("unexpected reread bytes: %d", b.readbackBytes)
+				}
+				if !bytes.Equal(content(t, a.path), content(t, b.path)) {
+					t.Fatal("bad staged disk")
+				}
+			}
+			a, b = diskPair(t)
+			b.skipReadback = mode == "stream"
+			var wire bytes.Buffer
+			must(t, a.send(false, &wire))
+			raw := wire.Bytes()
+			raw[len(raw)/2] ^= 1
+			if err := b.receive(false, reader(raw)); err == nil {
+				t.Fatal("accepted corrupt transfer")
+			}
+		})
+	}
+}
+
+func TestStreamStillDetectsOutOfBandChanges(t *testing.T) {
+	a, b := diskPair(t)
+	b.skipReadback = true
+	var wire bytes.Buffer
+	must(t, a.send(false, &wire))
+	must(t, b.receive(false, reader(wire.Bytes())))
+	replacement := b.path + ".replacement"
+	must(t, os.WriteFile(replacement, content(t, b.path), 0600))
+	must(t, os.Rename(replacement, b.path))
+	wire.Reset()
+	must(t, a.send(true, &wire))
+	if b.receive(true, reader(wire.Bytes())) == nil {
+		t.Fatal("accepted replaced staging file")
+	}
+}
+
+func TestTrackedScanSelectionAndBoundaries(t *testing.T) {
+	d := diskCopy{path: filepath.Join(t.TempDir(), "disk"), size: 11 * mib, tracked: true}
+	raw := make([]byte, d.size)
+	for i := range raw {
+		raw[i] = byte((i/eraBlockBytes + 1) % 251)
+	}
+	must(t, os.WriteFile(d.path, raw, 0600))
+	f, err := d.begin(false, os.O_RDONLY)
+	must(t, err)
+	defer f.Close()
+	selection := make([]bool, len(d.sums))
+	for i := range selection {
+		selection[i] = i != 6 && i != 7 && i != 99
+	}
+	last, count := -1, 0
+	must(t, d.scanBlocks(f, selection, func(i int, block []byte, sum [32]byte) error {
+		if i <= last || !selection[i] || !bytes.Equal(block, raw[i*eraBlockBytes:(i+1)*eraBlockBytes]) || sum != sha256.Sum256(block) {
+			t.Fatalf("incorrect selected block %d after %d", i, last)
+		}
+		last, count = i, count+1
+		return nil
+	}))
+	if count != len(selection)-3 {
+		t.Fatal(count)
+	}
+	got := d.scan(f, func(i int, _ []byte, _ [32]byte) error {
+		if i == 65 {
+			return io.ErrClosedPipe
+		}
+		return nil
+	})
+	if got != io.ErrClosedPipe {
+		t.Fatal(got)
+	}
+	must(t, os.Truncate(d.path, d.size-1))
+	if d.scan(f, func(int, []byte, [32]byte) error { return nil }) == nil {
+		t.Fatal("accepted short read")
+	}
+}
+
+func BenchmarkTrackedScan(b *testing.B) {
+	d := diskCopy{path: filepath.Join(b.TempDir(), "disk"), size: 128 * mib, tracked: true}
+	if err := os.WriteFile(d.path, bytes.Repeat([]byte{42}, int(d.size)), 0600); err != nil {
+		b.Fatal(err)
+	}
+	f, err := d.begin(false, os.O_RDONLY)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	b.SetBytes(d.size)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := d.scan(f, func(i int, _ []byte, sum [32]byte) error { d.sums[i] = sum; return nil }); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestLargeManifestTracksEveryGroup(t *testing.T) {
+	d := diskCopy{sums: make([][32]byte, 1025)}
+	for i := range d.sums {
+		d.sums[i] = sha256.Sum256([]byte{byte(i), byte(i >> 8)})
+	}
+	var groups []byte
+	for i := 0; i < 1025; i += 256 {
+		var data []byte
+		for _, sum := range d.sums[i:min(i+256, 1025)] {
+			data = append(data, sum[:]...)
+		}
+		sum := sha256.Sum256(data)
+		groups = append(groups, sum[:]...)
+	}
+	if d.root() != fmt.Sprintf("%x", sha256.Sum256(groups)) {
+		t.Fatal("manifest did not cover complete and partial groups in wire order")
+	}
+	for _, i := range []int{0, 255, 256, 512, 1024} {
+		prior := d.root()
+		d.recordBlock(i, sha256.Sum256([]byte("new block")))
+		fresh := diskCopy{sums: d.sums}
+		if prior == d.root() || fresh.root() != d.root() {
+			t.Fatal("stale manifest at block", i)
+		}
+	}
+}
+
+func BenchmarkManifest64GiB(b *testing.B) {
+	d := diskCopy{sums: make([][32]byte, 65536*mib/eraBlockBytes)}
+	d.root()
+	i := 0
+	for b.Loop() {
+		d.recordBlock(i, sha256.Sum256([]byte{byte(i)}))
+		d.root()
+		i = (i + 1) % len(d.sums)
 	}
 }

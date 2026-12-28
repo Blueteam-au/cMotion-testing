@@ -13,6 +13,7 @@ let
         workerHostKey = "ssh-ed25519 BBBBBBBBBBBBBBBB";
         workloads = import ../examples/lab-workload.nix;
         lazyRestore = true;
+        composeSlots = 5;
         volumeTracking = "era";
         migration = {
           stageStopped = true;
@@ -31,6 +32,8 @@ let
 in
 assert a.virtualisation.docker.daemon.settings.experimental;
 assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore.options ? BinaryName;
+assert a.virtualisation.docker.daemon.settings.runtimes.c4-restore-0.options.CriuImagePath == "/run/c4-migrate/slot-0/fin";
+assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore-4.options.CriuWorkPath == "/run/c4-migrate/slot-4/work";
 assert builtins.elem "dm-era" a.boot.kernelModules;
 assert builtins.any (k: pkgs.lib.hasPrefix ''restrict,from="10.42.0.11",command="'' k) b.users.users.root.openssh.authorizedKeys.keys;
 pkgs.runCommand "check-c4-migrate-pair" {} ''

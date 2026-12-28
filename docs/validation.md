@@ -1,5 +1,7 @@
 # EC2 validation, 28 December 2026 UTC
 
+For the five-service project with 64 GiB of application memory, Docker named volumes and host binds, see [Compose validation](compose-validation.md).
+
 The stopped-restore series completed 24 two-host moves and 38,816 client requests without an error or retry. The longest observed interval between completed requests was **887 ms**. The slowest individual request took **854 ms**. These are observed maxima for the workloads below. A separate earlier series exceeded one second during pre-copy, and a failed restore took longer to roll back.
 
 ## Test conditions

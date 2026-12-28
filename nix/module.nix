@@ -3,18 +3,33 @@ let
   cfg = config.services.c4-migrate;
   sourceRestriction = lib.optionalString (cfg.workerSourceAddress != null) ''from="${cfg.workerSourceAddress}",'';
   pagingCRIU = pkgs.callPackage ./criu.nix {};
-  restoreRuntime = pkgs.writeShellScript "c4-runc" ''
+  restoreRuntime = slot: pkgs.writeShellScript "c4-runc" ''
     export PATH=${pagingCRIU}/bin:$PATH
     args=()
     for arg in "$@"; do
       args+=("$arg")
-      if [[ "$arg" == restore && -f /run/c4-migrate/slot/work/paging ]]; then
-        : >/run/c4-migrate/slot/work/runtime
+      if [[ "$arg" == restore && -f ${slot}/work/paging ]]; then
+        : >${slot}/work/runtime
         args+=(--lazy-pages)
       fi
     done
     exec ${pkgs.runc}/bin/runc "''${args[@]}"
   '';
+  runtime = suffix: let slot = "/run/c4-migrate/slot${suffix}"; in {
+    runtimeType = "io.containerd.runc.v2";
+    options = {
+      CriuImagePath = "${slot}/fin";
+      Root = "/run/docker/runtime-runc";
+      SystemdCgroup = true;
+    } // lib.optionalAttrs cfg.lazyRestore {
+      BinaryName = toString (restoreRuntime slot);
+      CriuWorkPath = "${slot}/work";
+    };
+  };
+  composeRuntimes = builtins.listToAttrs (lib.genList (i: {
+    name = "c4-restore-${toString i}";
+    value = runtime "-${toString i}";
+  }) cfg.composeSlots);
 in {
   options.services.c4-migrate = {
     enable = lib.mkEnableOption "C4-Migrate CLI and restricted SSH worker";
@@ -28,6 +43,11 @@ in {
       description = "Scan every block, audit dm-era against full scans, or read tracked changes after the verified baseline.";
     };
     lazyRestore = lib.mkEnableOption "local userfaultfd restore from verified staged pages using the pinned CRIU patch";
+    composeSlots = lib.mkOption {
+      type = lib.types.ints.between 0 8;
+      default = 0;
+      description = "Independent CRIU restore paths for the largest managed Compose project.";
+    };
     configFile = lib.mkOption {
       type = lib.types.path;
       description = "Node configuration JSON. Keep secrets out of the Nix store.";
@@ -64,17 +84,7 @@ in {
       extraPackages = [ pkgs.criu ];
       daemon.settings = {
         experimental = true;
-        runtimes.c4-restore = {
-          runtimeType = "io.containerd.runc.v2";
-          options = {
-            CriuImagePath = "/run/c4-migrate/slot/fin";
-            Root = "/run/docker/runtime-runc";
-            SystemdCgroup = true;
-          } // lib.optionalAttrs cfg.lazyRestore {
-            BinaryName = toString restoreRuntime;
-            CriuWorkPath = "/run/c4-migrate/slot/work";
-          };
-        };
+        runtimes = { c4-restore = runtime ""; } // composeRuntimes;
       };
     };
     environment.systemPackages = [ cfg.package pkgs.criu pkgs.runc ];

@@ -196,3 +196,23 @@ func TestMultipleLiveVolumeDeltas(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectWaitsForSlowStream(t *testing.T) {
+	c, m := fixture(t)
+	c.cfg.Migration.TargetDeltaMS = 50
+	// A large, fast service masks a hot, slow service in the total byte
+	// count. Small buffered writes make the observed relay look faster.
+	base := stats{Bytes: 1000000, Elapsed: time.Second, Payload: time.Second,
+		members: map[string]memberStats{"fast": {Bytes: 999000, ElapsedMS: 980, PayloadMS: 960}, "slow": {Bytes: 1000, ElapsedMS: 1000, PayloadMS: 900}}}
+	warm := stats{Bytes: 200, Elapsed: time.Millisecond, Payload: time.Millisecond,
+		members: map[string]memberStats{"slow": {Bytes: 200, ElapsedMS: 1, PayloadMS: 1}}}
+	ready := stats{Bytes: 10, Elapsed: time.Millisecond, Payload: time.Millisecond,
+		members: map[string]memberStats{"slow": {Bytes: 10, ElapsedMS: 1, PayloadMS: 1}}}
+	e := &measured{model: m, memory: []stats{base, warm, ready}, disk: []stats{{}}}
+	c.connect = func(Job) (endpoints, error) { return e, nil }
+	must(t, startMove(t, c, false))
+	rounds := c.state.Last.Rounds
+	if len(rounds) != 3 || rounds[1].DeltaMS < 200 || rounds[2].Decision != "cutover" {
+		t.Fatalf("premature cutover: %+v", rounds)
+	}
+}
