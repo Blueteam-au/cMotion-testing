@@ -690,3 +690,42 @@ func TestImageStreamBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestParallelReadbackRanges(t *testing.T) {
+	d := sparseDisk(t, 9*mib)
+	d.tracked = true
+	f, err := d.begin(false, os.O_RDWR)
+	must(t, err)
+	defer f.Close()
+	// An uneven number of noncontiguous blocks crosses all four partitions.
+	var touched []uint32
+	for i := range 67 {
+		touched = append(touched, uint32(2*i))
+	}
+	buf := make([]byte, eraBlockBytes)
+	observed := make([][32]byte, len(d.sums))
+	must(t, d.rereadBlocks(f, buf, touched, observed))
+	for i, got := range observed {
+		if i%2 == 0 && i/2 < len(touched) {
+			if got != d.zero {
+				t.Fatal("missed block", i)
+			}
+		} else if got != [32]byte{} {
+			t.Fatal("changed observation of untouched block", i)
+		}
+	}
+	for _, j := range []int{0, 16, 33, 50, 66} {
+		offset := int64(touched[j])*eraBlockBytes + 7
+		_, err := f.WriteAt([]byte{1}, offset)
+		must(t, err)
+		if d.rereadBlocks(f, buf, touched, nil) == nil {
+			t.Fatal("missed corruption", j)
+		}
+		_, err = f.WriteAt([]byte{0}, offset)
+		must(t, err)
+	}
+	must(t, f.Truncate(int64(touched[len(touched)-1])*eraBlockBytes))
+	if d.rereadBlocks(f, buf, touched, observed) == nil {
+		t.Fatal("accepted truncated readback")
+	}
+}
