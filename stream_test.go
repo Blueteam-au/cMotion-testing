@@ -88,7 +88,7 @@ func TestInvalidTransfers(t *testing.T) {
 				must(t, b.receive(false, reader(buf.Bytes())))
 				final = true
 				buf.Reset()
-				must(t, sendFile(&buf, packet{Length: mib}, bytes.NewReader(make([]byte, mib))))
+				must(t, sendFile(&buf, packet{Length: mib}, bytes.NewReader(make([]byte, mib)), nil))
 				must(t, writeLine(&buf, packet{End: true, Root: a.root()}))
 			case "noBase":
 				final = true
@@ -127,8 +127,8 @@ func TestMemoryStream(t *testing.T) {
 	}
 	for _, name := range []string{"parent", ".", "../file", "/absolute", "dir/next", ""} {
 		wire.Reset()
-		must(t, sendFile(&wire, packet{File: "inventory.img", Length: 1}, bytes.NewReader([]byte{1})))
-		must(t, sendFile(&wire, packet{File: name}, bytes.NewReader(nil)))
+		must(t, sendFile(&wire, packet{File: "inventory.img", Length: 1}, bytes.NewReader([]byte{1}), nil))
+		must(t, sendFile(&wire, packet{File: name}, bytes.NewReader(nil), nil))
 		must(t, writeLine(&wire, packet{End: true}))
 		if recvImages(t.TempDir(), reader(wire.Bytes()), 1024) == nil {
 			t.Errorf("accepted %q", name)
@@ -148,7 +148,7 @@ func TestRelayPreservesMixedBoundaries(t *testing.T) {
 	var total int64
 	for i, size := range []int64{0, 1, eraBlockBytes - 1, eraBlockBytes, eraBlockBytes + 1, mib} {
 		p := packet{File: fmt.Sprintf("file%d", i), Length: size}
-		must(t, sendFile(&wire, p, bytes.NewReader(bytes.Repeat([]byte{byte(i)}, int(size)))))
+		must(t, sendFile(&wire, p, bytes.NewReader(bytes.Repeat([]byte{byte(i)}, int(size))), nil))
 		total += size
 	}
 	must(t, writeLine(&wire, packet{End: true}))
@@ -643,5 +643,50 @@ func BenchmarkIdleTrackedPass(b *testing.B) {
 				must(b, dst.receive(true, out))
 			}
 		})
+	}
+}
+
+func FuzzDiskHeader(f *testing.F) {
+	for _, offset := range []string{"1", "65536", "00", "0", "+1", "-1", "1e3", "1_2", "9223372036854775807", "9223372036854775808"} {
+		for _, length := range []string{"65536", "1048576"} {
+			f.Add([]byte(`{"offset":` + offset + `,"length":` + length + "}\n"))
+		}
+	}
+	f.Add([]byte("{\"offset\":65536,\"length\":65536,\"other\":true}\n"))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		p, ok := diskHeader(raw)
+		if !ok {
+			return
+		}
+		var decoded packet
+		must(t, strict(raw, &decoded))
+		var canonical bytes.Buffer
+		must(t, writeLine(&canonical, p))
+		if decoded != p || !bytes.Equal(raw, canonical.Bytes()) {
+			t.Fatalf("header changed: %q -> %+v", raw, p)
+		}
+	})
+}
+
+func TestImageStreamBoundaries(t *testing.T) {
+	for _, size := range []int{0, 1, 32767, 32768, 32769, 2*mib + 1} {
+		data := bytes.Repeat([]byte{42}, size)
+		var wire bytes.Buffer
+		must(t, sendFile(&wire, packet{Length: int64(size)}, bytes.NewReader(data), make([]byte, 8192)))
+		in := reader(wire.Bytes())
+		var p packet
+		must(t, line(in, &p))
+		var got bytes.Buffer
+		must(t, receiveFile(in, &got, p.Length, make([]byte, 4096)))
+		if !bytes.Equal(data, got.Bytes()) || p.Length != int64(size) {
+			t.Fatal("bad payload", size)
+		}
+		if size > 0 && sendFile(io.Discard, p, bytes.NewReader(data[:size-1]), nil) == nil {
+			t.Fatal("truncated source", size)
+		}
+		bad := append(data, make([]byte, 32)...)
+		if receiveFile(bytes.NewReader(bad), io.Discard, p.Length, nil) == nil {
+			t.Fatal("bad checksum", size)
+		}
 	}
 }

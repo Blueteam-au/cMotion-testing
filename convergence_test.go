@@ -111,7 +111,7 @@ func TestAdaptiveImageTree(t *testing.T) {
 			r := Request{Layer: "memory", Round: i, Op: "receive", Final: i == rounds}
 			n.admitted = r.Final
 			var stream bytes.Buffer
-			must(t, sendFile(&stream, packet{File: "inventory.img", Length: 1}, bytes.NewReader([]byte{byte(i)})))
+			must(t, sendFile(&stream, packet{File: "inventory.img", Length: 1}, bytes.NewReader([]byte{byte(i)}), nil))
 			must(t, writeLine(&stream, packet{End: true}))
 			must(t, n.stream(r, reader(stream.Bytes()), nil))
 		}

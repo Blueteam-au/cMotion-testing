@@ -140,3 +140,22 @@ func TestVerifyCatchesMissFromEarlierLiveRound(t *testing.T) {
 		must(t, b.receive(false, reader(out.Bytes())))
 	}
 }
+
+func FuzzChangedBlocks(f *testing.F) {
+	for _, s := range []string{
+		`<blocks/>`, `<blocks><block block="0"/></blocks>`,
+		`<blocks><range begin="0" end="16"/></blocks>`,
+		`<blocks><block block="0"/><range end="7" begin="3"/></blocks>`,
+		`<blocks><range begin="4" end="7"/><block block="99"/></blocks>`,
+		"<blocks>\n  <block block=\"5\"/>\n  <range begin=\"8\" end=\"14\"/>\n</blocks>",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		got, err := changedBlocks(s, 16)
+		want, refErr := changedBlocksXML(s, make(blockMap, 16))
+		if (err == nil) != (refErr == nil) || !bytes.Equal(got, want) {
+			t.Fatalf("mismatch for %q: %v, %v", s, err, refErr)
+		}
+	})
+}
