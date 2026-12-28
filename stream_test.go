@@ -60,7 +60,7 @@ func TestVolumePasses(t *testing.T) {
 	}
 }
 func TestInvalidTransfers(t *testing.T) {
-	for _, kind := range []string{"truncate", "corrupt", "outside", "alterBase", "noBase", "partialBase"} {
+	for _, kind := range []string{"truncate", "corrupt", "outside", "alterBase", "staleManifest", "noBase", "partialBase"} {
 		t.Run(kind, func(t *testing.T) {
 			a, b := diskPair(t)
 			var buf bytes.Buffer
@@ -84,6 +84,12 @@ func TestInvalidTransfers(t *testing.T) {
 				final = true
 				buf.Reset()
 				must(t, a.send(true, &buf))
+			case "staleManifest":
+				must(t, b.receive(false, reader(buf.Bytes())))
+				final = true
+				buf.Reset()
+				must(t, sendFile(&buf, packet{Length: mib}, bytes.NewReader(make([]byte, mib))))
+				must(t, writeLine(&buf, packet{End: true, Root: a.root()}))
 			case "noBase":
 				final = true
 			case "partialBase":
@@ -490,6 +496,42 @@ func TestSparseVerifyAuditsClearedBaseline(t *testing.T) {
 	}
 }
 
+func seedDisk(b *testing.B, d *diskCopy, allocated int64) {
+	b.Helper()
+	f, err := os.OpenFile(d.path, os.O_WRONLY, 0)
+	must(b, err)
+	data := bytes.Repeat([]byte{42}, mib)
+	for off := int64(0); off < allocated; off += mib {
+		_, err := f.Write(data)
+		must(b, err)
+	}
+	must(b, f.Sync())
+	must(b, f.Close())
+}
+
+// Exercise both windows with all blocks selected, including the smallest
+// supported disk. Time the sender scan without network or receiver costs.
+func BenchmarkDenseDiskScan(b *testing.B) {
+	for _, mb := range []int64{64, 512} {
+		for _, tracked := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%dMiB/tracked=%t", mb, tracked), func(b *testing.B) {
+				d := sparseDisk(b, mb*mib)
+				d.tracked, d.selective = tracked, tracked
+				seedDisk(b, d, d.size)
+				must(b, d.send(false, io.Discard))
+				if tracked {
+					d.dirty = bytes.Repeat([]byte{1}, len(d.sums))
+				}
+				b.SetBytes(d.size)
+				b.ReportAllocs()
+				for b.Loop() {
+					must(b, d.send(true, io.Discard))
+				}
+			})
+		}
+	}
+}
+
 // BenchmarkFullDiskFinal measures an unchanged final pass including receiver
 // readback. The two workers run sequentially here to measure their combined work.
 func BenchmarkFullDiskFinal(b *testing.B) {
@@ -502,14 +544,7 @@ func BenchmarkFullDiskFinal(b *testing.B) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			src, dst := sparseDisk(b, tc.size), sparseDisk(b, tc.size)
-			f, err := os.OpenFile(src.path, os.O_WRONLY, 0)
-			must(b, err)
-			data := bytes.Repeat([]byte{42}, mib)
-			for off := int64(0); off < tc.allocated; off += mib {
-				_, err := f.Write(data)
-				must(b, err)
-			}
-			must(b, f.Close())
+			seedDisk(b, src, tc.allocated)
 			var wire bytes.Buffer
 			pass := func(final bool) {
 				wire.Reset()
@@ -574,5 +609,39 @@ func TestTrackedWindowEdges(t *testing.T) {
 		if seen != count {
 			t.Fatalf("visited %d of %d blocks", seen, count)
 		}
+	}
+}
+
+// BenchmarkIdleTrackedPass includes both workers, the relay, and receiver sync.
+// Seed an already verified empty image outside the timed loop.
+func BenchmarkIdleTrackedPass(b *testing.B) {
+	for _, mb := range []int64{64, 65536} {
+		b.Run(fmt.Sprintf("%dMiB", mb), func(b *testing.B) {
+			size := mb * mib
+			src, dst := sparseDisk(b, size), sparseDisk(b, size)
+			for _, d := range []*diskCopy{src, dst} {
+				d.tracked, d.selective = true, true
+				f, err := d.begin(false, os.O_RDONLY)
+				must(b, err)
+				d.verified, err = f.Stat()
+				must(b, err)
+				must(b, f.Close())
+				d.root()
+			}
+			src.dirty = make(blockMap, len(src.sums))
+			var sent, received bytes.Buffer
+			in, out := reader(nil), reader(nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				sent.Reset()
+				received.Reset()
+				must(b, src.send(true, &sent))
+				in.Reset(&sent)
+				_, err := relay(in, &received, size)
+				must(b, err)
+				out.Reset(&received)
+				must(b, dst.receive(true, out))
+			}
+		})
 	}
 }
