@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"reflect"
+	"testing"
+)
+
+func TestChangedExtents(t *testing.T) {
+	for _, tc := range []struct {
+		source   string
+		expected []bool
+	}{
+		{"<blocks/>", []bool{false, false, false, false}},
+		{`<blocks><range begin="0" end="2"/><block block="3"/></blocks>`, []bool{true, true, false, true}},
+		{`<blocks><range begin="1" end="2"/></blocks>`, []bool{false, true, false, false}},
+		{`<blocks><range begin="0" end="4"/></blocks>`, []bool{true, true, true, true}},
+	} {
+		result, err := changedBlocks(tc.source, 4)
+		must(t, err)
+		if !reflect.DeepEqual(result, tc.expected) {
+			t.Fatal(result)
+		}
+	}
+	for _, bad := range []string{
+		"", "<blocks>", "<blocks/><blocks/>", "<blocks><new/></blocks>",
+		`<blocks><range begin="4" end="1"/></blocks>`,
+		`<blocks><range begin="0" end="5"/></blocks>`,
+		`<blocks><range begin="0" begin="1"/></blocks>`,
+		`<blocks><block block="-1"/></blocks>`,
+		`<blocks><block block="4"/></blocks>`,
+		`<blocks><block n="0"/></blocks>`,
+		`<blocks><block block="a"/></blocks>`,
+		`<blocks><block block="0"><block block="1"/></block></blocks>`,
+	} {
+		if _, err := changedBlocks(bad, 4); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+func TestTrackedBlocks(t *testing.T) {
+	for _, mode := range []string{"ok", "missed", "missing", "tamper"} {
+		t.Run(mode, func(t *testing.T) {
+			a, b := diskPair(t)
+			a.selective, b.selective = mode != "missed", mode != "missed"
+			var buf bytes.Buffer
+			must(t, a.send(false, &buf))
+			must(t, b.receive(false, reader(buf.Bytes())))
+			a.dirty = []bool{false, false, true, true}
+			f, err := os.OpenFile(a.path, os.O_WRONLY, 0)
+			must(t, err)
+			_, err = f.WriteAt(make([]byte, mib), 2*mib)
+			must(t, err)
+			_, err = f.WriteAt([]byte("new"), 4*mib-3)
+			must(t, err)
+			must(t, f.Close())
+			switch mode {
+			case "missing":
+				a.dirty = nil
+			case "missed":
+				a.dirty[2] = false
+			case "tamper":
+				must(t, os.Rename(b.path, b.path+".old"))
+				must(t, os.WriteFile(b.path, make([]byte, b.size), 0600))
+			}
+			buf.Reset()
+			err = a.send(true, &buf)
+			if mode == "missed" || mode == "missing" {
+				if err == nil {
+					t.Fatal("tracker fault not detected")
+				}
+				return
+			}
+			must(t, err)
+			if buf.Len() < 2*mib || buf.Len() > 2*mib+1024 {
+				t.Fatal(buf.Len())
+			}
+			err = b.receive(true, reader(buf.Bytes()))
+			if mode == "tamper" {
+				if err == nil {
+					t.Fatal("replaced volume accepted")
+				}
+				return
+			}
+			must(t, err)
+			if !bytes.Equal(content(t, a.path), content(t, b.path)) {
+				t.Fatal("tracked disk differs")
+			}
+		})
+	}
+}
+
+func TestPagingState(t *testing.T) {
+	state := "LoadState=loaded\nResult=success\nActiveState=active\nSubState="
+	for _, tc := range []struct{ input, want string }{
+		{state + "running", "running"}, {state + "exited", "complete"},
+		{"LoadState=not-found\n", "absent"},
+	} {
+		got, err := pagingResult(tc.input)
+		must(t, err)
+		if got != tc.want {
+			t.Fatal(got)
+		}
+	}
+	for _, bad := range []string{"", state + "dead", state + "exited\nResult=failed", "ActiveState=active"} {
+		if _, err := pagingResult(bad); err == nil {
+			t.Fatal("unknown paging result")
+		}
+	}
+}
+
+func TestVerifyCatchesMissFromEarlierLiveRound(t *testing.T) {
+	a, b := diskPair(t)
+	a.tracked = true
+	b.tracked = true
+	for round := 0; round < 3; round++ {
+		var out bytes.Buffer
+		if round == 1 {
+			f, err := os.OpenFile(a.path, os.O_WRONLY, 0)
+			must(t, err)
+			_, err = f.WriteAt([]byte("update"), eraBlockBytes+7)
+			must(t, err)
+			must(t, f.Close())
+		}
+		if round > 0 {
+			a.dirty = make([]bool, len(a.sums))
+		}
+		err := a.send(round == 2, &out)
+		if round == 2 {
+			if err == nil {
+				t.Fatal("final audit failed to compare against baseline")
+			}
+			return
+		}
+		must(t, err)
+		if round == 1 && (out.Len() < eraBlockBytes || out.Len() > eraBlockBytes+1024) {
+			t.Fatal(out.Len())
+		}
+		must(t, b.receive(false, reader(out.Bytes())))
+	}
+}

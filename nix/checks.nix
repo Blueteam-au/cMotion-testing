@@ -1,0 +1,33 @@
+{ nixpkgs, pkgs, module }:
+let
+  config = node: (nixpkgs.lib.nixosSystem {
+    system = pkgs.stdenv.hostPlatform.system;
+    modules = [
+      module
+      (import ../examples/pair.nix {
+        inherit node;
+        controllerAddress = "10.42.0.11";
+        workerAddress = "10.42.0.12";
+        # Type-check the public options without introducing real keys.
+        controllerPublicKey = "ssh-ed25519 AAAAAAAAAAAAAAAA";
+        workerHostKey = "ssh-ed25519 BBBBBBBBBBBBBBBB";
+        workloads = import ../examples/lab-workload.nix;
+        lazyRestore = true;
+        volumeTracking = "era";
+      })
+      { system.stateVersion = "26.11"; }
+    ];
+  }).config;
+  a = config "a";
+  b = config "b";
+  cli = a.services.c4-migrate.package;
+in
+assert a.virtualisation.docker.daemon.settings.experimental;
+assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore.options ? BinaryName;
+assert builtins.elem "dm-era" a.boot.kernelModules;
+assert builtins.any (k: pkgs.lib.hasPrefix ''restrict,from="10.42.0.11",command="'' k) b.users.users.root.openssh.authorizedKeys.keys;
+pkgs.runCommand "check-c4-migrate-pair" {} ''
+  ${cli}/bin/c4-migrate --config ${a.services.c4-migrate.configFile} validate
+  ${cli}/bin/c4-migrate --config ${b.services.c4-migrate.configFile} validate
+  touch "$out"
+''

@@ -49,6 +49,9 @@ func TestAdaptiveCutover(t *testing.T) {
 			c, m := fixture(t)
 			e := &measured{m, tc.memory, tc.disk}
 			c.cfg.Migration = tc.policy
+			if tc.policy.TargetDeltaMS == 0 {
+				c.cfg.Migration.TargetDeltaMS = 150
+			}
 			c.connect = func(Job) (endpoints, error) { return e, nil }
 			err := startMove(t, c, false)
 			must(t, c.load())

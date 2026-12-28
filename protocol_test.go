@@ -43,7 +43,7 @@ func TestHookRejectsStaleOrAmbiguousAcknowledgements(t *testing.T) {
 func TestWorkerRefusesDriftAndConcurrentOperations(t *testing.T) {
 	cfg := sample()
 	base := t.TempDir()
-	h := hello{Version: version, ID: uid(), Name: "shop"}
+	h := hello{Version: workerProtocol, ID: uid(), Name: "shop"}
 	h.Target = Owner{"b", h.ID, cfg.fingerprint("shop")}
 	h.Source = Owner{"a", uid(), h.Target.Fingerprint}
 	n, err := newNode(cfg, base, h)

@@ -1,13 +1,33 @@
 { lib, config, pkgs, ... }:
 let
   cfg = config.services.c4-migrate;
+  sourceRestriction = lib.optionalString (cfg.workerSourceAddress != null) ''from="${cfg.workerSourceAddress}",'';
+  pagingCRIU = pkgs.callPackage ./criu.nix {};
+  restoreRuntime = pkgs.writeShellScript "c4-runc" ''
+    export PATH=${pagingCRIU}/bin:$PATH
+    args=()
+    for arg in "$@"; do
+      args+=("$arg")
+      if [[ "$arg" == restore && -f /run/c4-migrate/slot/work/paging ]]; then
+        : >/run/c4-migrate/slot/work/runtime
+        args+=(--lazy-pages)
+      fi
+    done
+    exec ${pkgs.runc}/bin/runc "''${args[@]}"
+  '';
 in {
   options.services.c4-migrate = {
     enable = lib.mkEnableOption "C4-Migrate CLI and restricted SSH worker";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ./package.nix {};
+      default = pkgs.callPackage ./package.nix { inherit (cfg) lazyRestore volumeTracking; };
     };
+    volumeTracking = lib.mkOption {
+      type = lib.types.enum [ "full" "verify" "era" ];
+      default = "full";
+      description = "Scan every block, audit dm-era against full scans, or read tracked changes after the verified baseline.";
+    };
+    lazyRestore = lib.mkEnableOption "local userfaultfd restore from verified staged pages using the pinned CRIU patch";
     configFile = lib.mkOption {
       type = lib.types.path;
       description = "Node configuration JSON. Keep secrets out of the Nix store.";
@@ -22,13 +42,18 @@ in {
       default = null;
       description = "Dedicated controller public key for the forced-command SSH worker.";
     };
+    workerSourceAddress = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "[0-9]+(\\.[0-9]+){3}");
+      default = null;
+      description = "Optional source IPv4 restriction for the forced-command key.";
+    };
   };
   config = lib.mkIf cfg.enable {
     assertions = [
       { assertion = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
         message = "C4-Migrate currently supports x86_64-linux."; }
     ];
-    boot.kernelModules = [ "loop" ];
+    boot.kernelModules = [ "loop" ] ++ lib.optional (cfg.volumeTracking != "full") "dm-era";
     fileSystems."/run/c4-migrate" = {
       device = "tmpfs";
       fsType = "tmpfs";
@@ -45,6 +70,9 @@ in {
             CriuImagePath = "/run/c4-migrate/slot/fin";
             Root = "/run/docker/runtime-runc";
             SystemdCgroup = true;
+          } // lib.optionalAttrs cfg.lazyRestore {
+            BinaryName = toString restoreRuntime;
+            CriuWorkPath = "/run/c4-migrate/slot/work";
           };
         };
       };
@@ -53,6 +81,6 @@ in {
     environment.etc."c4-migrate/config.json".source = cfg.configFile;
     systemd.tmpfiles.rules = [ "d /var/lib/c4-migrate 0700 root root -" ];
     users.users.root.openssh.authorizedKeys.keys = lib.optional (cfg.workerPublicKey != null)
-      ''restrict,command="${cfg.package}/bin/c4-migrate worker" ${cfg.workerPublicKey}'';
+      ''restrict,${sourceRestriction}command="${cfg.package}/bin/c4-migrate worker" ${cfg.workerPublicKey}'';
   };
 }

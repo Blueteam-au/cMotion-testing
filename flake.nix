@@ -6,7 +6,13 @@
     pkgs = nixpkgs.legacyPackages.${system};
   in {
     packages.${system}.default = pkgs.callPackage ./nix/package.nix {};
-    checks.${system}.package = self.packages.${system}.default;
+    checks.${system} = {
+      package = self.packages.${system}.default;
+      pair = import ./nix/checks.nix {
+        inherit pkgs nixpkgs;
+        module = self.nixosModules.default;
+      };
+    };
     nixosModules.default = import ./nix/module.nix;
   };
 }

@@ -1,0 +1,46 @@
+--- a/criu/include/page-pipe.h
++++ b/criu/include/page-pipe.h
+@@ -114,4 +114,5 @@
+ 
+ #define PP_HOLE_PARENT (1 << 0)
++#define PP_HOLE_LAZY   (1 << 1)
+ 
+ struct page_pipe {
+--- a/criu/mem.c
++++ b/criu/mem.c
+@@ -287,5 +287,10 @@
+ 		if (has_parent && !self_contained &&
+ 		    page_in_parent(page_info.softdirty)) {
+-			ret = page_pipe_add_hole(pp, vaddr, PP_HOLE_PARENT);
++			unsigned int flags = PP_HOLE_PARENT;
++
++			/* Preserve the same eligibility check as a present page. */
++			if (ppb_flags & PPB_LAZY)
++				flags |= PP_HOLE_LAZY;
++			ret = page_pipe_add_hole(pp, vaddr, flags);
+ 			st = 0;
+ 		} else {
+--- a/criu/page-xfer.c
++++ b/criu/page-xfer.c
+@@ -979,4 +979,6 @@
+ 	unsigned int hole_flags = pp->hole_flags[n];
+ 
++	if (hole_flags == (PP_HOLE_PARENT | PP_HOLE_LAZY))
++		return PE_PARENT | PE_LAZY;
+ 	if (hole_flags == PP_HOLE_PARENT)
+ 		return PE_PARENT;
+--- a/criu/pagemap.c
++++ b/criu/pagemap.c
+@@ -1632,4 +1632,12 @@
+ 		if (read_parent_page(pr, vaddr, nr, buf, flags) < 0)
+ 			return -1;
++		/*
++		 * An urgent local read can span several ancestors. Only the
++		 * requesting reader owns the userfaultfd completion callback.
++		 * Publish once all synchronous fragments have been assembled.
++		 */
++		if ((flags & PR_ASAP) && pr->io_complete &&
++		    pr->io_complete(pr, vaddr, nr) < 0)
++			return -1;
+ 	} else {
+ 		if (pr->maybe_read_page(pr, vaddr, nr, buf, flags) < 0)

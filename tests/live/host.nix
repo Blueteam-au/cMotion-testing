@@ -3,6 +3,8 @@
   imports = [ ../../nix/module.nix ];
   services.c4-migrate = {
     enable = true;
+    lazyRestore = true;
+    volumeTracking = "era";
     stagingMiB = 4608;
     configFile = ./config.json;
   };
