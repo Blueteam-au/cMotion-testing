@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 func sample() Config {
@@ -13,6 +15,7 @@ func sample() Config {
 }
 
 type model struct {
+	mu        sync.Mutex
 	events    []string
 	fail      string
 	failAfter string
@@ -25,6 +28,8 @@ type model struct {
 }
 
 func (s *model) event(op string, fn func()) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.events = append(s.events, op)
 	if op == s.fail {
 		return fmt.Errorf("%s failed", op)
@@ -108,6 +113,10 @@ func TestCutover(t *testing.T) {
 	c, m := fixture(t)
 	must(t, startMove(t, c, false))
 	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false disk.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
+	// Only the two independent, read-only preflight checks can swap.
+	if len(m.events) >= 2 && m.events[0] == "a.check" && m.events[1] == "b.check" {
+		m.events[0], m.events[1] = m.events[1], m.events[0]
+	}
 	if got := strings.Join(m.events, " "); got != expected {
 		t.Fatal(got)
 	}
@@ -442,4 +451,39 @@ func TestMaintenanceStopAndStart(t *testing.T) {
 	if validStopSignal("SIGKILL") || validStopSignal("-x") {
 		t.Fatal("unsafe signal")
 	}
+}
+
+type preflightBarrier struct {
+	*model
+	started chan string
+	release chan struct{}
+}
+
+func (p *preflightBarrier) call(node string, r Request) (Reply, error) {
+	if r.Op != "check" {
+		return p.model.call(node, r)
+	}
+	p.started <- node
+	if node == "b" {
+		return Reply{}, errors.New("target unavailable")
+	}
+	<-p.release
+	return Reply{Compatibility: "ok"}, nil
+}
+
+func TestPreflightWaitsForBothHostsOnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &preflightBarrier{model: &model{}, started: make(chan string, 2), release: make(chan struct{})}
+		c := &controller{cfg: sample(), connect: func(Job) (endpoints, error) { return p, nil }}
+		done := make(chan error, 1)
+		go func() { done <- c.begin(Job{From: Owner{Node: "a"}, To: Owner{Node: "b"}}, false) }()
+		synctest.Wait()
+		if len(p.started) != 2 || len(done) != 0 {
+			t.Error("checks must overlap and wait for both replies")
+		}
+		close(p.release)
+		if err := <-done; err == nil || c.state.Active != nil || len(p.events) != 0 {
+			t.Fatal("failed preflight advanced transaction", err, p.events)
+		}
+	})
 }
