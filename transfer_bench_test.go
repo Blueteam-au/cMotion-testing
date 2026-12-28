@@ -68,13 +68,24 @@ func BenchmarkChangedBlocks(b *testing.B) {
 				fmt.Fprintf(&report, "  <block block=\"%d\"/>\n  <range begin=\"%d\" end=\"%d\"/>\n", 8*i, 8*i+3, 8*i+6)
 			}
 			report.WriteString("</blocks>")
-			b.ReportAllocs()
-			for b.Loop() {
-				blocks, err := changedBlocks(report.String(), 65536)
-				must(b, err)
-				if len(blocks) != 65536 {
-					b.Fatal(len(blocks))
-				}
+			for _, mode := range []string{"first", "reuse"} {
+				b.Run(mode, func(b *testing.B) {
+					var dirty blockMap
+					if mode == "reuse" {
+						dirty = make(blockMap, 65536)
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						if mode == "first" {
+							dirty = make(blockMap, 65536)
+						}
+						blocks, err := changedBlocks(report.String(), dirty)
+						must(b, err)
+						if len(blocks) != 65536 || blocks[8*count-1] != 0 || blocks[8*count-3] != 1 {
+							b.Fatal("incorrect block report")
+						}
+					}
+				})
 			}
 		})
 	}

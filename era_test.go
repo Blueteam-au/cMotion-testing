@@ -17,7 +17,7 @@ func TestChangedExtents(t *testing.T) {
 		{`<blocks><range begin="1" end="2"/></blocks>`, blockMap{0, 1, 0, 0}},
 		{`<blocks><range begin="0" end="4"/></blocks>`, blockMap{1, 1, 1, 1}},
 	} {
-		result, err := changedBlocks(tc.source, 4)
+		result, err := changedBlocks(tc.source, make(blockMap, 4))
 		must(t, err)
 		if !reflect.DeepEqual(result, tc.expected) {
 			t.Fatal(result)
@@ -34,7 +34,7 @@ func TestChangedExtents(t *testing.T) {
 		`<blocks><block block="a"/></blocks>`,
 		`<blocks><block block="0"><block block="1"/></block></blocks>`,
 	} {
-		if _, err := changedBlocks(bad, 4); err == nil {
+		if _, err := changedBlocks(bad, make(blockMap, 4)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -152,10 +152,33 @@ func FuzzChangedBlocks(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		got, err := changedBlocks(s, 16)
+		got, err := changedBlocks(s, bytes.Repeat([]byte{1}, 16))
 		want, refErr := changedBlocksXML(s, make(blockMap, 16))
 		if (err == nil) != (refErr == nil) || !bytes.Equal(got, want) {
 			t.Fatalf("mismatch for %q: %v, %v", s, err, refErr)
 		}
 	})
+}
+
+func TestChangedBlocksReplacesPriorReport(t *testing.T) {
+	dirty := make(blockMap, 4)
+	for _, tc := range []struct {
+		xml  string
+		want blockMap
+	}{
+		{`<blocks><range begin="0" end="4"/></blocks>`, blockMap{1, 1, 1, 1}},
+		{`<blocks><block block="1"/></blocks>`, blockMap{0, 1, 0, 0}},
+		{`<blocks><block block="2"/><range end="1" begin="0"/></blocks>`, blockMap{1, 0, 1, 0}},
+		{`<blocks/>`, blockMap{0, 0, 0, 0}},
+	} {
+		got, err := changedBlocks(tc.xml, dirty)
+		must(t, err)
+		if !bytes.Equal(got, tc.want) {
+			t.Fatalf("%s: %v", tc.xml, got)
+		}
+	}
+	got, err := changedBlocks(`<blocks><block block="1"/><unknown/></blocks>`, dirty)
+	if err == nil || got != nil {
+		t.Fatal("returned partial report")
+	}
 }
