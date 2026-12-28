@@ -1,7 +1,9 @@
 """Drive consecutive moves, recording client timings and checking ledger continuity."""
+import argparse
 import gzip
 import hashlib
 import http.client
+import ipaddress
 import itertools
 import json
 import subprocess
@@ -10,8 +12,8 @@ import time
 from pathlib import Path
 
 
-def snapshot(host):
-    conn = http.client.HTTPConnection(host, 18080, timeout=15)
+def snapshot(host, port=18080):
+    conn = http.client.HTTPConnection(host, port, timeout=15)
     conn.request("GET", "/verify")
     r = conn.getresponse()
     if r.status != 200:
@@ -22,7 +24,24 @@ def snapshot(host):
 
 
 def verify(d):
+    if "failure" in d:
+        raise ValueError(f"migration did not finish: {d['failure']}")
     rows = d["rows"]
+    if len(d["route"]) != 1 + len(d["moves"]) or (not d["moves"] and "refusal" not in d):
+        raise ValueError("missing migration results")
+    if "refusal" in d:
+        job = d["refusal"]
+        if job["phase"] != "rolled-back" or "drain" in job["durationMs"] or "stop" in job["durationMs"]:
+            raise ValueError("expected to cancel before holding traffic")
+        if job["rounds"][-1]["decision"] not in ("stalled", "timeout", "round-limit"):
+            raise ValueError("unexpected refusal reason")
+    for move, (source, target) in zip(d["moves"], itertools.pairwise(d["route"])):
+        if (move["from"]["node"], move["to"]["node"], move["phase"]) != (source, target, "committed"):
+            raise ValueError("route disagrees with durable ownership")
+        if "rounds" in move:
+            last = move["rounds"][-1]
+            if last["decision"] != "cutover" or last["deltaMs"] > move["policy"]["targetDeltaMs"] or last["estimatedPauseMs"] > move["policy"]["maxPauseMs"]:
+                raise ValueError("cutover outside configured budget")
     initial = d["initial"]
     final = d["final"]
     failures = [r for r in rows if r[3] == "error"]
@@ -39,14 +58,19 @@ def verify(d):
     ledger = hashlib.sha256()
     state = bytes.fromhex(initial[2])
     seq = int(initial[1])
+    expected = {seq: state.hex()}
     for row in writes:
         seq += 1
         state = hashlib.sha256(state + row[0].encode()).digest()
         if row[5:] != [seq, state.hex(), seq * 4096]:
             raise ValueError(f"state or file position mismatch at {seq}")
         ledger.update(state * 128)
+        expected[seq] = state.hex()
         offset = (seq % 128) * 65536
         ring[offset:offset + 65536] = state * 2048
+    for row in rows:
+        if row[0] == "/ping" and (expected.get(row[5]) != row[6] or row[7] != row[5]*4096):
+            raise ValueError("persistent connection observed unknown process state")
     if final[1:4] != [str(seq), state.hex(), str(seq * 4096)]:
         raise ValueError("unexpected final state")
     if (not int(initial[1]) or len(writes) >= 128) and final[5] != hashlib.sha256(ring).hexdigest():
@@ -66,42 +90,91 @@ def verify(d):
     return summary
 
 
-def run(path, count, rate):
+def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal):
     if path.exists():
         raise FileExistsError(path)
-    cfg = json.loads(Path("/etc/c4-migrate/config.json").read_text())
-    host = cfg["nodes"]["a"]["address"]
-    source = json.loads(subprocess.check_output(["c4-migrate","status"]))["owners"]["demo"]["node"]
-    d = dict(rate=rate,initial=snapshot(host),route=[source],moves=[])
-    with subprocess.Popen(["python3","client.py",host,str(rate)],stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE,text=True) as client:
+    if count < 1 or rate < 1:
+        raise ValueError("expected positive move count and write rate")
+    # For remote runs the workstation uses its own lab credentials. Neither
+    # host needs a general login key to its peer.
+    ssh = ["ssh", "-T", "-F", str(ssh_config), "-oBatchMode=yes"] if ssh_config else []
+    controller = [*ssh, "a"] if ssh else []
+    client_host = [*ssh, "b"] if ssh else []
+    cfg = json.loads(subprocess.check_output([*controller, "cat", "/etc/c4-migrate/config.json"]))
+    if cfg["hook"] != "/root/lab/handoff.py" or cfg["node"] != "a":
+        raise ValueError("expected lab controller configuration")
+    host = str(ipaddress.IPv4Address(cfg["nodes"]["a"]["address"]))
+    port = int(cfg["workloads"][workload]["port"]) + 10000
+    if not 1 <= port <= 65535:
+        raise ValueError("invalid test port")
+
+    def snap():
+        if ssh:
+            return subprocess.check_output([
+                *client_host, "curl", "--fail", "--silent", "--max-time", "20",
+                f"http://{host}:{port}/verify",
+            ], text=True).split()
+        return snapshot(host, port)
+
+    def status():
+        return json.loads(subprocess.check_output([*controller, "c4-migrate", "status"]))
+
+    before = status()
+    source = before["owners"][workload]["node"]
+    d = dict(rate=rate, initial=snap(), route=[source], moves=[], workload=workload,
+             client="b" if ssh else "a")
+    cmd = [*client_host, "python3", "/root/lab/client.py", host, str(rate), str(port)]
+    options = ["--target-delta-ms", str(target_delta_ms)] if target_delta_ms else []
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
         if client.stdout.readline().strip() != "ready":
             raise RuntimeError("client did not start")
         try:
             for i in range(count):
-                target = "b" if d["route"][-1]=="a" else "a"
-                result = subprocess.check_output(["c4-migrate","move","demo",target])
+                target = "b" if d["route"][-1] == "a" else "a"
+                result = subprocess.check_output([*controller, "c4-migrate", *options, "move", workload, target])
                 job = json.loads(result)["last"]
                 d["moves"].append(job)
                 d["route"].append(target)
-                print(f"{i+1} -> {target}",job["durationMs"],job["bytes"],flush=True)
+                print(f"{i+1} -> {target}", job["durationMs"], job["bytes"], flush=True)
                 time.sleep(1)
+        except subprocess.CalledProcessError as exc:
+            after = status()
+            if (expect_refusal and not d["moves"] and not after.get("active")
+                    and after["last"]["id"] != before["last"]["id"]
+                    and before["owners"] == after["owners"]):
+                d["refusal"] = after["last"]
+            else:
+                d["failure"] = f"controller exited {exc.returncode}"
         finally:
-            d["rows"] = json.loads(client.communicate(input="stop\n",timeout=40)[0])
-    d["final"]=snapshot(host)
-    with gzip.open(path,"xt") as f:
-        json.dump(d,f)
+            d["rows"] = json.loads(client.communicate(input="stop\n", timeout=45)[0])
+    if "failure" not in d:
+        d["final"] = snap()
+        if expect_refusal and "refusal" not in d:
+            d["failure"] = "expected refusal"
+    with gzip.open(path, "xt") as f:
+        json.dump(d, f)
     return d
 
 
-if __name__=="__main__":
-    file=Path(sys.argv[1])
-    if len(sys.argv)==2:
-        with gzip.open(file,"rt") as f:
-            trace=json.load(f)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("file", type=Path)
+    parser.add_argument("moves", nargs="?", type=int)
+    parser.add_argument("rate", nargs="?", type=int)
+    parser.add_argument("--workload", choices=("demo", "sqlite"), default="demo")
+    parser.add_argument("--ssh-config", type=Path, help="workstation config with a and b aliases")
+    parser.add_argument("--target-delta-ms", type=int)
+    parser.add_argument("--expect-refusal", action="store_true")
+    args = parser.parse_args()
+    if args.moves is None:
+        with gzip.open(args.file, "rt") as f:
+            trace = json.load(f)
+    elif not args.rate:
+        parser.error("provide a write rate")
     else:
-        trace=run(file,int(sys.argv[2]),int(sys.argv[3]))
-    summary=verify(trace)
-    print(json.dumps(summary,indent=2))
+        trace = run(args.file, args.moves, args.rate, args.workload, args.ssh_config,
+                    args.target_delta_ms, args.expect_refusal)
+    summary = verify(trace)
+    print(json.dumps(summary, indent=2))
     if not summary["under5s"]:
         sys.exit("missed target")

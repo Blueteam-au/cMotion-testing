@@ -41,7 +41,7 @@ func (s *model) call(node string, r Request) (Reply, error) {
 	}
 	err := s.event(node+"."+r.Op, func() {
 		switch r.Op {
-		case "stop":
+		case "stop", "shutdown":
 			s.owner = ""
 		case "restore", "bootstrap", "restart", "restart-owner":
 			if r.Op == "restart-owner" && s.owner == node {
@@ -75,8 +75,8 @@ func (s *model) call(node string, r Request) (Reply, error) {
 	}
 	return reply, err
 }
-func (s *model) copy(r Request) (int64, error) {
-	return 42, s.event(fmt.Sprintf("%s.%t", r.Layer, r.Final), func() {})
+func (s *model) copy(r Request) (stats, error) {
+	return stats{Bytes: 42}, s.event(fmt.Sprintf("%s.%t", r.Layer, r.Final), func() {})
 }
 func (s *model) close() {}
 func (s *model) hook(_ Job, event, node string) error {
@@ -107,7 +107,7 @@ func startMove(t *testing.T, c *controller, dry bool) error {
 func TestCutover(t *testing.T) {
 	c, m := fixture(t)
 	must(t, startMove(t, c, false))
-	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
+	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false disk.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
 	if got := strings.Join(m.events, " "); got != expected {
 		t.Fatal(got)
 	}
@@ -370,5 +370,42 @@ func TestJournalRejectsAmbiguousOwner(t *testing.T) {
 		if c.load() == nil {
 			t.Fatal("accepted corrupt state")
 		}
+	}
+}
+
+func TestMaintenanceStopAndStart(t *testing.T) {
+	for _, fail := range []string{"", "a.hold", "a.shutdown", "a.release"} {
+		t.Run(fail, func(t *testing.T) {
+			c, m := fixture(t)
+			before := c.state.Owners["shop"]
+			stop, err := c.coldPlan("shop")
+			must(t, err)
+			stop.Cold, stop.Stop, stop.StopSignal = false, true, "SIGINT"
+			m.failAfter = fail
+			err = c.begin(stop, false)
+			if (err == nil) != (fail == "") {
+				t.Fatal(err)
+			}
+			must(t, c.load())
+			m.failAfter = ""
+			must(t, c.recover())
+			must(t, c.load())
+			if m.owner != "" || !m.held || !c.state.Stopped["shop"] || c.state.Owners["shop"] != before {
+				t.Fatal(m.events)
+			}
+			if _, err := c.plan("shop", "b", false); err == nil {
+				t.Fatal("cannot move a stopped owner")
+			}
+			j, err := c.coldPlan("shop")
+			must(t, err)
+			must(t, c.begin(j, false))
+			must(t, c.load())
+			if m.owner != "a" || m.held || c.state.Stopped["shop"] || c.state.Owners["shop"] != before {
+				t.Fatal(m.events)
+			}
+		})
+	}
+	if validStopSignal("SIGKILL") || validStopSignal("-x") {
+		t.Fatal("unsafe signal")
 	}
 }

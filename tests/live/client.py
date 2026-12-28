@@ -7,7 +7,7 @@ import sys
 from time import monotonic
 
 
-async def load(host, rate):
+async def load(host, rate, port):
     start = monotonic()
     rows = []
     stopped = False
@@ -17,7 +17,7 @@ async def load(host, rate):
         writer = None
         try:
             async with asyncio.timeout(20):
-                reader, writer = stream or await asyncio.open_connection(host, 18080)
+                reader, writer = stream or await asyncio.open_connection(host, port)
                 writer.write(f"GET {path} HTTP/1.1\r\nHost: bench\r\n\r\n".encode())
                 await writer.drain()
                 header = await reader.readuntil(b"\r\n\r\n")
@@ -44,7 +44,7 @@ async def load(host, rate):
 
     async def persistent():
         # Keep exactly one downstream connection. Never reconnect it.
-        stream = await asyncio.open_connection(host, 18080)
+        stream = await asyncio.open_connection(host, port)
         try:
             while not stopped:
                 await request("/ping", stream)
@@ -67,4 +67,4 @@ async def load(host, rate):
 
 
 if __name__ == "__main__":
-    asyncio.run(load(sys.argv[1], int(sys.argv[2])))
+    asyncio.run(load(sys.argv[1], int(sys.argv[2]), int(sys.argv[3])))

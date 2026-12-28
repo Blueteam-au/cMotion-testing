@@ -10,15 +10,18 @@ from pathlib import Path
 def admin(command):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(1)
-        s.connect("/run/c4-lab.sock")
+        s.connect(sock)
         s.sendall((command + "\n").encode())
         s.shutdown(socket.SHUT_WR)
         return s.makefile().read()
 
 
 msg = json.load(sys.stdin)
-assert msg["version"] == 1 and msg["workload"] == "demo"
-assert msg["event"] in ("hold", "activate") and msg["node"] in ("a", "b")
+if msg["version"] != 1 or msg["workload"] not in ("demo", "sqlite"):
+    sys.exit("unexpected test workload")
+sock = "/run/c4-lab.sock" if msg["workload"] == "demo" else "/run/c4-lab-sqlite.sock"
+if msg["event"] not in ("hold", "activate") or msg["node"] not in ("a", "b"):
+    sys.exit("unexpected route")
 node = msg["node"]
 route = "hold" if msg["event"] == "hold" else node
 reply = admin(f"experimental-mode on;set var proc.route str({route});get var proc.route")
