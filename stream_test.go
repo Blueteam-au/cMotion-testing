@@ -8,10 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 )
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +245,7 @@ func TestSparseBaselineCoversBoundaryAndMissingBlocks(t *testing.T) {
 	defer f.Close()
 	// Simulate a missing nonzero block in the middle of a large hole.
 	d.sums[32] = sha256.Sum256([]byte("expected"))
-	selected := d.baselineBlocks(f)
+	selected := d.sparseBlocks(f)
 	for _, i := range []int{0, 1, 32, len(d.sums) - 1} {
 		if selected != nil && !selected[i] {
 			t.Fatalf("skipped block %d", i)
@@ -324,7 +326,7 @@ func TestTrackedScanSelectionAndBoundaries(t *testing.T) {
 	if count != len(selection)-3 {
 		t.Fatal(count)
 	}
-	got := d.scan(f, func(i int, _ []byte, _ [32]byte) error {
+	got := d.scanBlocks(f, nil, func(i int, _ []byte, _ [32]byte) error {
 		if i == 65 {
 			return io.ErrClosedPipe
 		}
@@ -334,7 +336,7 @@ func TestTrackedScanSelectionAndBoundaries(t *testing.T) {
 		t.Fatal(got)
 	}
 	must(t, os.Truncate(d.path, d.size-1))
-	if d.scan(f, func(int, []byte, [32]byte) error { return nil }) == nil {
+	if d.scanBlocks(f, nil, func(int, []byte, [32]byte) error { return nil }) == nil {
 		t.Fatal("accepted short read")
 	}
 }
@@ -352,7 +354,7 @@ func BenchmarkTrackedScan(b *testing.B) {
 	b.SetBytes(d.size)
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := d.scan(f, func(i int, _ []byte, sum [32]byte) error { d.sums[i] = sum; return nil }); err != nil {
+		if err := d.scanBlocks(f, nil, func(i int, _ []byte, sum [32]byte) error { d.sums[i] = sum; return nil }); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -393,5 +395,131 @@ func BenchmarkManifest64GiB(b *testing.B) {
 		d.recordBlock(i, sha256.Sum256([]byte{byte(i)}))
 		d.root()
 		i = (i + 1) % len(d.sums)
+	}
+}
+
+func sparseDisk(t testing.TB, size int64) *diskCopy {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "disk")
+	must(t, err)
+	must(t, f.Truncate(size))
+	must(t, f.Close())
+	return &diskCopy{path: f.Name(), size: size}
+}
+
+func TestFullReadbackSkipsEmptyDisk(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux sparse scans only")
+	}
+	src, dst := sparseDisk(t, 8*mib), sparseDisk(t, 8*mib)
+	f, err := os.Open(dst.path)
+	must(t, err)
+	defer f.Close()
+	const seekData = 3
+	if _, err := syscall.Seek(int(f.Fd()), 0, seekData); err != syscall.ENXIO {
+		t.Skip("filesystem does not report the empty file as a hole")
+	}
+	for _, final := range []bool{false, true} {
+		var wire bytes.Buffer
+		must(t, src.send(final, &wire))
+		must(t, dst.receive(final, reader(wire.Bytes())))
+		if dst.readbackBytes != 0 {
+			t.Fatalf("final=%t: read %d bytes of holes", final, dst.readbackBytes)
+		}
+	}
+}
+
+func TestSparseIncrementalReadback(t *testing.T) {
+	for _, mode := range []string{"clear", "missing", "unreported"} {
+		t.Run(mode, func(t *testing.T) {
+			src, dst := sparseDisk(t, 8*mib), sparseDisk(t, 8*mib)
+			write := func(d *diskCopy, offset int64) {
+				f, err := os.OpenFile(d.path, os.O_WRONLY, 0)
+				must(t, err)
+				_, err = f.WriteAt([]byte{42}, offset)
+				must(t, err)
+				must(t, f.Close())
+			}
+			write(src, mib-1)
+			var wire bytes.Buffer
+			must(t, src.send(false, &wire))
+			must(t, dst.receive(false, reader(wire.Bytes())))
+			wire.Reset()
+			switch mode {
+			case "clear":
+				// Turn the first block into a hole and populate a former hole.
+				must(t, os.Truncate(src.path, 0))
+				must(t, os.Truncate(src.path, src.size))
+				write(src, src.size-1)
+			case "missing":
+				must(t, os.Truncate(dst.path, 0))
+				must(t, os.Truncate(dst.path, dst.size))
+			case "unreported":
+				write(dst, 3*mib)
+			}
+			must(t, src.send(true, &wire))
+			err := dst.receive(true, reader(wire.Bytes()))
+			if mode != "clear" {
+				if err == nil {
+					t.Fatal("accepted corrupted staging disk")
+				}
+				return
+			}
+			must(t, err)
+			if dst.readbackBytes < 3*mib || !bytes.Equal(content(t, src.path), content(t, dst.path)) {
+				t.Fatal("failed to copy and verify both changed blocks")
+			}
+		})
+	}
+}
+
+func TestSparseVerifyAuditsClearedBaseline(t *testing.T) {
+	d := sparseDisk(t, 8*mib)
+	d.tracked = true
+	must(t, os.WriteFile(d.path, []byte{1}, 0600))
+	must(t, os.Truncate(d.path, d.size))
+	must(t, d.send(false, io.Discard))
+	must(t, os.Truncate(d.path, 0))
+	must(t, os.Truncate(d.path, d.size))
+	must(t, d.send(false, io.Discard))
+	d.dirty = make([]bool, len(d.sums))
+	if err := d.send(true, io.Discard); err == nil {
+		t.Fatal("missed a cleared baseline block absent from the dirty set")
+	}
+}
+
+// BenchmarkFullDiskFinal measures an unchanged final pass including receiver
+// readback. The two workers run sequentially here to measure their combined work.
+func BenchmarkFullDiskFinal(b *testing.B) {
+	for _, tc := range []struct {
+		name            string
+		size, allocated int64
+	}{
+		{"sparse", 1024 * mib, 32 * mib},
+		{"dense", 128 * mib, 128 * mib},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			src, dst := sparseDisk(b, tc.size), sparseDisk(b, tc.size)
+			f, err := os.OpenFile(src.path, os.O_WRONLY, 0)
+			must(b, err)
+			data := bytes.Repeat([]byte{42}, mib)
+			for off := int64(0); off < tc.allocated; off += mib {
+				_, err := f.Write(data)
+				must(b, err)
+			}
+			must(b, f.Close())
+			var wire bytes.Buffer
+			pass := func(final bool) {
+				wire.Reset()
+				must(b, src.send(final, &wire))
+				must(b, dst.receive(final, reader(wire.Bytes())))
+			}
+			pass(false)
+			b.ReportAllocs()
+			for b.Loop() {
+				pass(true)
+			}
+			b.ReportMetric(float64(dst.readbackBytes)/mib, "MiB-readback/op")
+		})
 	}
 }
