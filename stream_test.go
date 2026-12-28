@@ -247,7 +247,7 @@ func TestSparseBaselineCoversBoundaryAndMissingBlocks(t *testing.T) {
 	d.sums[32] = sha256.Sum256([]byte("expected"))
 	selected := d.sparseBlocks(f)
 	for _, i := range []int{0, 1, 32, len(d.sums) - 1} {
-		if selected != nil && !selected[i] {
+		if selected != nil && selected[i] == 0 {
 			t.Fatalf("skipped block %d", i)
 		}
 	}
@@ -311,13 +311,15 @@ func TestTrackedScanSelectionAndBoundaries(t *testing.T) {
 	f, err := d.begin(false, os.O_RDONLY)
 	must(t, err)
 	defer f.Close()
-	selection := make([]bool, len(d.sums))
+	selection := make(blockMap, len(d.sums))
 	for i := range selection {
-		selection[i] = i != 6 && i != 7 && i != 99
+		if i != 6 && i != 7 && i != 99 {
+			selection[i] = 1
+		}
 	}
 	last, count := -1, 0
 	must(t, d.scanBlocks(f, selection, func(i int, block []byte, sum [32]byte) error {
-		if i <= last || !selection[i] || !bytes.Equal(block, raw[i*eraBlockBytes:(i+1)*eraBlockBytes]) || sum != sha256.Sum256(block) {
+		if i <= last || selection[i] == 0 || !bytes.Equal(block, raw[i*eraBlockBytes:(i+1)*eraBlockBytes]) || sum != sha256.Sum256(block) {
 			t.Fatalf("incorrect selected block %d after %d", i, last)
 		}
 		last, count = i, count+1
@@ -482,7 +484,7 @@ func TestSparseVerifyAuditsClearedBaseline(t *testing.T) {
 	must(t, os.Truncate(d.path, 0))
 	must(t, os.Truncate(d.path, d.size))
 	must(t, d.send(false, io.Discard))
-	d.dirty = make([]bool, len(d.sums))
+	d.dirty = make(blockMap, len(d.sums))
 	if err := d.send(true, io.Discard); err == nil {
 		t.Fatal("missed a cleared baseline block absent from the dirty set")
 	}
@@ -521,5 +523,56 @@ func BenchmarkFullDiskFinal(b *testing.B) {
 			}
 			b.ReportMetric(float64(dst.readbackBytes)/mib, "MiB-readback/op")
 		})
+	}
+}
+
+// A tracked cutover often revisits only a few 64 KiB blocks.
+func BenchmarkTrackedFinal(b *testing.B) {
+	for _, changed := range []int{0, 1, 8, 128} {
+		b.Run(fmt.Sprintf("%d-blocks", changed), func(b *testing.B) {
+			d := sparseDisk(b, 4096*mib)
+			d.tracked, d.selective = true, true
+			f, err := d.begin(false, os.O_RDONLY)
+			must(b, err)
+			must(b, f.Close())
+			d.root()
+			d.dirty = make(blockMap, len(d.sums))
+			for i := range changed {
+				d.dirty[i*len(d.sums)/changed] = 1
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				must(b, d.send(true, io.Discard))
+			}
+		})
+	}
+}
+
+func TestTrackedWindowEdges(t *testing.T) {
+	d := sparseDisk(t, 16*mib)
+	d.tracked = true
+	f, err := d.begin(false, os.O_RDWR)
+	must(t, err)
+	defer f.Close()
+	for i := range d.sums {
+		_, err := f.WriteAt([]byte{byte(i)}, int64(i)*eraBlockBytes)
+		must(t, err)
+	}
+	for _, count := range []int{0, 1, 63, 64, 65, 127, 128, 129} {
+		selected := make(blockMap, len(d.sums))
+		for i := range count {
+			selected[len(selected)-1-i] = 1
+		}
+		seen := 0
+		must(t, d.scanBlocks(f, selected, func(i int, block []byte, sum [32]byte) error {
+			if i != len(selected)-count+seen || block[0] != byte(i) || sha256.Sum256(block) != sum {
+				t.Fatalf("bad block %d after %d of %d", i, seen, count)
+			}
+			seen++
+			return nil
+		}))
+		if seen != count {
+			t.Fatalf("visited %d of %d blocks", seen, count)
+		}
 	}
 }

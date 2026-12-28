@@ -10,12 +10,12 @@ import (
 func TestChangedExtents(t *testing.T) {
 	for _, tc := range []struct {
 		source   string
-		expected []bool
+		expected blockMap
 	}{
-		{"<blocks/>", []bool{false, false, false, false}},
-		{`<blocks><range begin="0" end="2"/><block block="3"/></blocks>`, []bool{true, true, false, true}},
-		{`<blocks><range begin="1" end="2"/></blocks>`, []bool{false, true, false, false}},
-		{`<blocks><range begin="0" end="4"/></blocks>`, []bool{true, true, true, true}},
+		{"<blocks/>", blockMap{0, 0, 0, 0}},
+		{`<blocks><range begin="0" end="2"/><block block="3"/></blocks>`, blockMap{1, 1, 0, 1}},
+		{`<blocks><range begin="1" end="2"/></blocks>`, blockMap{0, 1, 0, 0}},
+		{`<blocks><range begin="0" end="4"/></blocks>`, blockMap{1, 1, 1, 1}},
 	} {
 		result, err := changedBlocks(tc.source, 4)
 		must(t, err)
@@ -47,7 +47,7 @@ func TestTrackedBlocks(t *testing.T) {
 			var buf bytes.Buffer
 			must(t, a.send(false, &buf))
 			must(t, b.receive(false, reader(buf.Bytes())))
-			a.dirty = []bool{false, false, true, true}
+			a.dirty = blockMap{0, 0, 1, 1}
 			f, err := os.OpenFile(a.path, os.O_WRONLY, 0)
 			must(t, err)
 			_, err = f.WriteAt(make([]byte, mib), 2*mib)
@@ -59,7 +59,7 @@ func TestTrackedBlocks(t *testing.T) {
 			case "missing":
 				a.dirty = nil
 			case "missed":
-				a.dirty[2] = false
+				a.dirty[2] = 0
 			case "tamper":
 				must(t, os.Rename(b.path, b.path+".old"))
 				must(t, os.WriteFile(b.path, make([]byte, b.size), 0600))
@@ -124,7 +124,7 @@ func TestVerifyCatchesMissFromEarlierLiveRound(t *testing.T) {
 			must(t, f.Close())
 		}
 		if round > 0 {
-			a.dirty = make([]bool, len(a.sums))
+			a.dirty = make(blockMap, len(a.sums))
 		}
 		err := a.send(round == 2, &out)
 		if round == 2 {
