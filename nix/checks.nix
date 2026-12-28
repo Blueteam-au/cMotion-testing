@@ -14,6 +14,13 @@ let
         workloads = import ../examples/lab-workload.nix;
         lazyRestore = true;
         volumeTracking = "era";
+        migration = {
+          stageStopped = true;
+          targetDeltaMs = 35;
+          maxPauseMs = 1000;
+          overheadMs = 700;
+          baselineDiskMiBps = 80;
+        };
       })
       { system.stateVersion = "26.11"; }
     ];

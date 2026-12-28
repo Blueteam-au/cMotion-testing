@@ -7,9 +7,9 @@ config = json.loads(Path("/etc/c4-migrate/config.json").read_text())
 if config["node"] != "a" or config["hook"] != "/root/lab/handoff.py":
     raise SystemExit("use only on the disposable lab controller")
 for name, workload in config["workloads"].items():
-    if name not in ("demo", "sqlite"):
+    if name not in ("demo", "sqlite", "bulk"):
         raise SystemExit("unexpected workload in test config")
-    label = "c4-lab" if name == "demo" else "c4-lab-sqlite"
+    label = "c4-lab" if name == "demo" else "c4-lab-" + name
     sock = Path("/run", label + ".sock")
     if sock.exists():
         print(f"skipping {name}, {sock} already exists")

@@ -9,9 +9,18 @@ boot = os.urandom(16).hex()
 memory = os.urandom(int(sys.argv[1]) * 2**20)
 ring = bytearray(8 * 2**20)
 data = Path("/data")
+port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
+payload_mib = int(sys.argv[3]) if len(sys.argv) > 3 else 64
 payload = data / "payload"
 if not payload.exists():
-    payload.write_bytes(os.urandom(64 * 2**20))
+    with (data / "new-payload").open("wb") as f:
+        for _ in range(payload_mib):
+            f.write(os.urandom(2**20))
+        f.flush()
+        os.fsync(f.fileno())
+    (data / "new-payload").rename(payload)
+if payload.stat().st_size != payload_mib * 2**20:
+    raise RuntimeError("invalid payload size")
 ledger = (data / "ledger").open("a+b", buffering=0)
 sequence = ledger.tell() // 4096
 state = hashlib.sha256(boot.encode()).digest()
@@ -30,9 +39,10 @@ class Handler(BaseHTTPRequestHandler):
             os.fsync(ledger)
         status = [boot, str(sequence), state.hex(), str(ledger.tell())]
         if self.path == "/verify":
-            status.extend(hashlib.sha256(b).hexdigest() for b in (
-                memory, ring, payload.read_bytes(), (data / "ledger").read_bytes()
-            ))
+            status.extend(hashlib.sha256(b).hexdigest() for b in (memory, ring))
+            for path in (payload, data / "ledger"):
+                with path.open("rb") as f:
+                    status.append(hashlib.file_digest(f, "sha256").hexdigest())
         body = " ".join(status).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -44,4 +54,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 HTTPServer.request_queue_size = 512
-HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+HTTPServer(("0.0.0.0", port), Handler).serve_forever()

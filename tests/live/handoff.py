@@ -17,9 +17,9 @@ def admin(command):
 
 
 msg = json.load(sys.stdin)
-if msg["version"] != 1 or msg["workload"] not in ("demo", "sqlite"):
+if msg["version"] != 1 or msg["workload"] not in ("demo", "sqlite", "bulk"):
     sys.exit("unexpected test workload")
-sock = "/run/c4-lab.sock" if msg["workload"] == "demo" else "/run/c4-lab-sqlite.sock"
+sock = "/run/c4-lab.sock" if msg["workload"] == "demo" else "/run/c4-lab-" + msg["workload"] + ".sock"
 if msg["event"] not in ("hold", "activate") or msg["node"] not in ("a", "b"):
     sys.exit("unexpected route")
 node = msg["node"]

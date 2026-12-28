@@ -44,3 +44,31 @@
 +			return -1;
  	} else {
  		if (pr->maybe_read_page(pr, vaddr, nr, buf, flags) < 0)
+--- a/criu/uffd.c
++++ b/criu/uffd.c
+@@ -678,5 +678,6 @@
+ {
+ 	unsigned long start, end, len, nr_pages = 0;
+-	int n_vma = 0, max_iov_len = 0, ret = -1;
++	unsigned long max_iov_len = 0;
++	int n_vma = 0, ret = -1;
+ 	struct page_read *pr = &lpi->pr;
+ 	struct lazy_iov *iov;
+@@ -721,5 +722,6 @@
+ 	}
+ 
+-	lpi->buf_size = max_iov_len;
++	/* Faults request one page and background reads at most MAX_XFER_LEN. */
++	lpi->buf_size = min_t(unsigned long, max_iov_len, MAX_XFER_LEN);
+ 	if (posix_memalign(&lpi->buf, PAGE_SIZE, lpi->buf_size))
+ 		goto free_iovs;
+@@ -972,4 +974,9 @@
+ {
+ 	int ret;
++
++	if (nr > lpi->buf_size / PAGE_SIZE) {
++		lp_err(lpi, "Page request exceeds transfer buffer\n");
++		return -1;
++	}
+ 
+ 	ret = uffd_seek_pages(lpi, address, nr);

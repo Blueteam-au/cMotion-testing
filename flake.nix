@@ -5,7 +5,10 @@
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
   in {
-    packages.${system}.default = pkgs.callPackage ./nix/package.nix {};
+    packages.${system} = {
+      default = pkgs.callPackage ./nix/package.nix {};
+      paging-criu = pkgs.callPackage ./nix/criu.nix {};
+    };
     checks.${system} = {
       package = self.packages.${system}.default;
       pair = import ./nix/checks.nix {

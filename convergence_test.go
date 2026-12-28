@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +104,7 @@ func TestProbeTimeAndBuffering(t *testing.T) {
 	}
 }
 func TestAdaptiveImageTree(t *testing.T) {
+	t.Setenv("C4_MIGRATE_LOCAL_PAGING", "0")
 	for _, rounds := range []int{2, 3, 7, maxLiveRounds} {
 		n := &node{reserved: true, slot: t.TempDir(), h: hello{Source: Owner{Node: "a"}}, w: Workload{MemoryMiB: 64}}
 		for i := 0; i <= rounds; i++ {
@@ -125,6 +127,59 @@ func TestAdaptiveImageTree(t *testing.T) {
 		}
 	}
 }
+
+func TestBaselinePacing(t *testing.T) {
+	now := time.Unix(120, 0)
+	p := baselinePacer{rate: 64}
+	if p.delay(now, mib) != 0 || p.delay(now, mib) != time.Second/64 ||
+		p.delay(now.Add(time.Second/64), mib) != time.Second/64 {
+		t.Fatal("incorrect payload rate")
+	}
+	now = now.Add(5 * time.Second)
+	if p.delay(now, mib) != 0 || p.delay(now, mib) != time.Second/64 {
+		t.Fatal("idle time banked as a later burst")
+	}
+	unlimited := baselinePacer{}
+	if unlimited.delay(now, mib) != 0 || !unlimited.next.IsZero() {
+		t.Fatal("default must be unlimited")
+	}
+	for _, rate := range []int64{-1, maxBaselineRate + 1} {
+		if (Policy{BaselineDiskMiBPS: rate}).validate() == nil || validGeneration(hello{BaselineDiskMiBPS: rate}) {
+			t.Fatal("invalid rate", rate)
+		}
+	}
+}
+func TestStagingWaitsForBothOperations(t *testing.T) {
+	mountErr := errors.New("mount failed")
+	receiveErr := errors.New("images failed")
+	started, receiving := make(chan struct{}), make(chan struct{})
+	mount := func() error {
+		close(started)
+		select {
+		case <-receiving:
+			return mountErr
+		case <-time.After(3 * time.Second):
+			return errors.New("image receiver did not overlap mount")
+		}
+	}
+	err := stageRestore(mount, func() error {
+		close(receiving)
+		select {
+		case <-started:
+			return receiveErr
+		case <-time.After(3 * time.Second):
+			return errors.New("mount did not overlap image receiver")
+		}
+	})
+	if !errors.Is(err, mountErr) || !errors.Is(err, receiveErr) {
+		t.Fatal(err)
+	}
+	n := node{reserved: true, w: Workload{Volume: &Volume{Target: "/data", SizeMiB: 64}}}
+	if err := n.stream(Request{Layer: "memory", Final: true}, nil, nil); err == nil || n.memoryReady {
+		t.Fatal("staged before disk verification")
+	}
+}
+
 func TestMultipleLiveVolumeDeltas(t *testing.T) {
 	a, b := diskPair(t)
 	for i := 0; i < 6; i++ {

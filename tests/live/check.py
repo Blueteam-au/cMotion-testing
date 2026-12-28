@@ -6,6 +6,7 @@ import http.client
 import ipaddress
 import itertools
 import json
+import math
 import subprocess
 import sys
 import time
@@ -39,14 +40,39 @@ def verify(d):
         if (move["from"]["node"], move["to"]["node"], move["phase"]) != (source, target, "committed"):
             raise ValueError("route disagrees with durable ownership")
         if "rounds" in move:
+            if move["policy"].get("stageStopped") and "resume" not in move["durationMs"]:
+                raise ValueError("missing stopped restore acknowledgement")
             last = move["rounds"][-1]
             if last["decision"] != "cutover" or last["deltaMs"] > move["policy"]["targetDeltaMs"] or last["estimatedPauseMs"] > move["policy"]["maxPauseMs"]:
                 raise ValueError("cutover outside configured budget")
+    verify_data(d)
+    writes = [r for r in rows if r[0] != "/ping"]
+    summary = dict(writes=len(writes), pings=len(rows)-len(writes), errors=0,
+                   fullLedgerVerified=not int(d["initial"][1]), maxLatency=max(r[2]-r[1] for r in rows))
+    for name, stream in [("writes", writes), ("pings", [r for r in rows if r[0] == "/ping"])]:
+        ordered = sorted(stream, key=lambda r: r[2])
+        if len(ordered) < 2:
+            raise ValueError(f"too few {name} samples")
+        groups = [(host, list(group)) for host, group in itertools.groupby(ordered, key=lambda r: r[3])]
+        if [host for host, _ in groups] != d["route"]:
+            raise ValueError(f"unexpected backend order on {name}")
+        summary[name+"MaxGap"] = max(y[2]-x[2] for x, y in itertools.pairwise(ordered))
+        summary[name+"Cutovers"] = [b[1][0][2]-a[1][-1][2] for a, b in itertools.pairwise(groups)]
+    summary["worstMs"] = 1000 * max(summary["writesMaxGap"], summary["pingsMaxGap"], summary["maxLatency"])
+    summary["under5s"] = summary["worstMs"] < 5000
+    return summary
+
+
+def verify_data(d, ledger=None):
+    """Replay acknowledgements, including from a rolled back operation."""
+    rows = d["rows"]
     initial = d["initial"]
     final = d["final"]
     failures = [r for r in rows if r[3] == "error"]
     if failures:
         raise ValueError(f"{len(failures)} failures: {failures[:3]}")
+    if any(not (0 <= row[1] <= row[2] and math.isfinite(row[2])) for row in rows):
+        raise ValueError("invalid request timings")
     if {r[4] for r in rows} != {initial[0]} or final[0] != initial[0]:
         raise ValueError("process restarted")
     if final[4] != initial[4] or final[6] != initial[6]:
@@ -55,7 +81,10 @@ def verify(d):
     if {r[0] for r in writes} != {f"/op/{i}" for i in range(len(writes))}:
         raise ValueError("missing or duplicate write")
     ring = bytearray(8 * 2**20)
-    ledger = hashlib.sha256()
+    if ledger is None and not int(initial[1]):
+        ledger = hashlib.sha256()
+    if ledger is not None and initial[7] != ledger.hexdigest():
+        raise ValueError("initial ledger content differs")
     state = bytes.fromhex(initial[2])
     seq = int(initial[1])
     expected = {seq: state.hex()}
@@ -64,7 +93,8 @@ def verify(d):
         state = hashlib.sha256(state + row[0].encode()).digest()
         if row[5:] != [seq, state.hex(), seq * 4096]:
             raise ValueError(f"state or file position mismatch at {seq}")
-        ledger.update(state * 128)
+        if ledger is not None:
+            ledger.update(state * 128)
         expected[seq] = state.hex()
         offset = (seq % 128) * 65536
         ring[offset:offset + 65536] = state * 2048
@@ -75,19 +105,35 @@ def verify(d):
         raise ValueError("unexpected final state")
     if (not int(initial[1]) or len(writes) >= 128) and final[5] != hashlib.sha256(ring).hexdigest():
         raise ValueError("RAM ring differs")
-    if not int(initial[1]) and final[7] != ledger.hexdigest():
+    if ledger is not None and final[7] != ledger.hexdigest():
         raise ValueError("ledger content differs")
-    summary = dict(writes=len(writes), pings=len(rows)-len(writes), errors=0,
-                   fullLedgerVerified=not int(initial[1]), maxLatency=max(r[2]-r[1] for r in rows))
-    for name,stream in [("writes",writes),("pings",[r for r in rows if r[0]=="/ping"])]:
-        ordered = sorted(stream, key=lambda r:r[2])
-        groups = [(host,list(group)) for host,group in itertools.groupby(ordered,key=lambda r:r[3])]
-        if [host for host,_ in groups] != d["route"]:
-            raise ValueError(f"unexpected backend order on {name}")
-        summary[name+"MaxGap"] = max(y[2]-x[2] for x,y in itertools.pairwise(ordered))
-        summary[name+"Cutovers"] = [b[1][0][2]-a[1][-1][2] for a,b in itertools.pairwise(groups)]
-    summary["under5s"] = max(summary["writesMaxGap"],summary["pingsMaxGap"],summary["maxLatency"]) < 5
-    return summary
+
+
+def audit(traces):
+    """Verify a chronological history starting with an empty synthetic volume."""
+    ledger = hashlib.sha256()
+    previous = None
+    count = failures = 0
+    for d in traces:
+        before = d["initial"]
+        if previous is None:
+            if int(before[1]) != 0:
+                raise ValueError("history must start with an empty ledger")
+        else:
+            last = previous["final"]
+            if (d["workload"] != previous["workload"] or before[1] != last[1]
+                    or before[3] != last[3] or before[6:] != last[6:]):
+                raise ValueError("different workload or missing persistent history")
+            if before[0] == last[0] and before != last:
+                raise ValueError("unexplained RAM state change")
+        verify_data(d, ledger)
+        previous = d
+        count += 1
+        failures += int("failure" in d)
+    if previous is None:
+        raise ValueError("empty history")
+    return dict(traces=count, failedRuns=failures, records=int(previous["final"][1]),
+                ledger=ledger.hexdigest())
 
 
 def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal):
@@ -147,10 +193,15 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
                 d["failure"] = f"controller exited {exc.returncode}"
         finally:
             d["rows"] = json.loads(client.communicate(input="stop\n", timeout=45)[0])
-    if "failure" not in d:
-        d["final"] = snap()
-        if expect_refusal and "refusal" not in d:
-            d["failure"] = "expected refusal"
+    # Retain evidence even when automatic rollback or a failed final probe
+    # makes the run ineligible as a successful benchmark.
+    try:
+        if "failure" not in d or not status().get("active"):
+            d["final"] = snap()
+    except (subprocess.CalledProcessError, OSError, http.client.HTTPException) as exc:
+        d.setdefault("failure", f"final snapshot failed: {exc}")
+    if expect_refusal and "refusal" not in d:
+        d.setdefault("failure", "expected refusal")
     with gzip.open(path, "xt") as f:
         json.dump(d, f)
     return d
@@ -161,11 +212,15 @@ if __name__ == "__main__":
     parser.add_argument("file", type=Path)
     parser.add_argument("moves", nargs="?", type=int)
     parser.add_argument("rate", nargs="?", type=int)
-    parser.add_argument("--workload", choices=("demo", "sqlite"), default="demo")
+    parser.add_argument("--workload", choices=("demo", "sqlite", "bulk"), default="demo")
     parser.add_argument("--ssh-config", type=Path, help="workstation config with a and b aliases")
     parser.add_argument("--target-delta-ms", type=int)
+    parser.add_argument("--budget-ms", type=int, default=5000,
+                        help="fail if any request latency or completion gap reaches this limit")
     parser.add_argument("--expect-refusal", action="store_true")
     args = parser.parse_args()
+    if args.budget_ms <= 0:
+        parser.error("provide a positive client budget")
     if args.moves is None:
         with gzip.open(args.file, "rt") as f:
             trace = json.load(f)
@@ -176,5 +231,5 @@ if __name__ == "__main__":
                     args.target_delta_ms, args.expect_refusal)
     summary = verify(trace)
     print(json.dumps(summary, indent=2))
-    if not summary["under5s"]:
-        sys.exit("missed target")
+    if summary["worstMs"] >= args.budget_ms:
+        sys.exit(f"missed {args.budget_ms} ms client target")

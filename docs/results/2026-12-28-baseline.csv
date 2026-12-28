@@ -1,0 +1,3 @@
+workload,baseline_disk_mibps,disk_base_bytes,disk_base_ms,start_seconds,end_seconds,writes,write_p50_ms,write_p95_ms,write_p99_ms,write_p100_ms
+bulk,0,1299185664,21460,2,20,1800,7.829,35.393,128.808,142.875
+bulk,80,1391656960,29968,2,20,1800,9.31,9.923,10.71,16.514

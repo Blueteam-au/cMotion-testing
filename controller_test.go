@@ -290,7 +290,7 @@ func TestColdRecoveryRespectsDecision(t *testing.T) {
 				}
 				fence := "b.discard"
 				if committed {
-					fence = "a.fenced"
+					fence = "a.fenced-or-retired"
 				}
 				events := strings.Join(m.events, " ")
 				if !strings.Contains(events, fence+" "+owner+".restart-owner") || strings.Contains(events, "resume") {
@@ -298,6 +298,40 @@ func TestColdRecoveryRespectsDecision(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOwnerLostDuringCleanup(t *testing.T) {
+	for _, lost := range []string{"a.retire", "b.release"} {
+		t.Run(lost, func(t *testing.T) {
+			c, m := fixture(t)
+			m.failAfter = lost
+			if startMove(t, c, false) == nil {
+				t.Fatal("expected interrupted cleanup")
+			}
+			must(t, c.load())
+			j := c.state.Active
+			if j.Phase != "cleaning" || c.state.Owners["shop"] != j.To {
+				t.Fatal("missing committed decision")
+			}
+			m.failAfter, m.fail, m.owner, m.events = "", "b.probe", "", nil
+			if c.recover() == nil || strings.Join(m.events, " ") != "b.probe" {
+				t.Fatal("cleaned up an unavailable owner", m.events)
+			}
+			must(t, c.load())
+			m.fail = "a.fenced-or-retired"
+			if c.recoverCold(j.ID) == nil || m.owner != "" || !m.held {
+				t.Fatal("started before checking retired source", m.events)
+			}
+			must(t, c.load())
+			m.fail = ""
+			must(t, c.recover())
+			must(t, c.load())
+			if c.state.Active != nil || !c.state.Last.ColdRecovery || c.state.Owners["shop"] != j.To ||
+				m.held || m.owner != "b" || m.route != "b" || strings.Contains(strings.Join(m.events, " "), "resume") {
+				t.Fatal(m.events)
+			}
+		})
 	}
 }
 

@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestHookFilePermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hook")
+	if checkHook(path) == nil || checkHook(dir) == nil {
+		t.Fatal("expected a regular file")
+	}
+	must(t, os.WriteFile(path, []byte("#!/bin/sh\n"), 0700))
+	for _, mode := range []os.FileMode{0600, 0775, 0702} {
+		must(t, os.Chmod(path, mode))
+		if checkHook(path) == nil {
+			t.Fatalf("accepted %o", mode)
+		}
+	}
+	must(t, os.Chmod(path, 0555))
+	must(t, checkHook(path))
+}
 func TestHookRejectsStaleOrAmbiguousAcknowledgements(t *testing.T) {
 	cfg := sample()
 	job := Job{ID: uid(), Name: "shop", From: Owner{Node: "a"}, To: Owner{Node: "b"}}
