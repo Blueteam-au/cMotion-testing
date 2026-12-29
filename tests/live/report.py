@@ -1,4 +1,6 @@
 """Verify successful lab traces and emit a CSV without host or process identifiers."""
+from budget import timing_fields
+
 import argparse
 import csv
 import gzip
@@ -16,6 +18,7 @@ def records(d):
         sizes = job["bytes"]
         rounds = job["rounds"]
         yield {
+            **timing_fields(job),
             "workload": d["workload"],
             "writes_per_second": d["rate"],
             "baseline_disk_mibps": job["policy"].get("baselineDiskMiBps", 0),

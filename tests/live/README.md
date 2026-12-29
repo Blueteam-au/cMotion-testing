@@ -38,7 +38,7 @@ criu check
 criu check --feature mem_dirty_track
 ```
 
-For the measured 16 GiB runs append `--subsecond-policy` to both configuration commands. This selects a 35 ms transfer target, a 700 ms overhead estimate and a 1,000 ms admission limit. Add `--stage-stopped` on both hosts to verify the frozen boundary before each resume. The settings are lab measurements, so qualify your own overhead and client budget independently. Changing the controller policy leaves the workload definition unchanged.
+The current lab defaults to `--profile balanced` with a 500 ms preferred pause and a 999 ms ceiling. Append `--subsecond-policy` to retain the 35 ms residual transfer target from the older 16 GiB trial. Add `--stage-stopped` on both hosts to verify the frozen boundary before each resume. The settings are lab measurements, so qualify your own overhead and client budget independently. Changing the controller policy leaves the workload definition unchanged.
 
 To assess application tail latency during a cold baseline, compare a fresh run with `--baseline-disk-mibps 80` against an unrestricted run under the same cache and storage conditions. Keep the original per-request traces. This option paces only the initial disk payload.
 
@@ -58,7 +58,11 @@ c4-migrate health demo
 c4-migrate check demo b
 ```
 
-From the repository root on the workstation, run an alternating series. The optional budget is in milliseconds. The default is 5,000. The script exits unsuccessfully if the maximum latency or either maximum completion gap reaches the budget. The budget applies to the **entire client trace**, including pre-copy.
+The lab proxy treats `GET /op/<number>` as a write for the single-container fixtures. It also paces POSTs, including the Compose writer. Reads such as `/ping` and `/verify` bypass the write delay. All requests still wait during a hold.
+
+Run `python3 -B proxy_check.py` from the lab directory with HAProxy on the path. This checks both write methods, unpaced reads, release while waiting, expiry and switching owners during a delay. The check creates a separate proxy on temporary Unix sockets and uses local responses.
+
+From the repository root on the workstation, run an alternating series. The optional budget is in milliseconds. The default is 1,000. The script exits unsuccessfully if the maximum latency, either maximum completion gap or the controller hold through activation reaches the budget. The budget applies to the **entire client trace**, including pre-copy.
 
 ```sh
 python3 -B tests/live/check.py demo.json.gz 8 100 --ssh-config lab.conf --budget-ms 1000
@@ -83,11 +87,13 @@ python3 -B tests/live/audit.py first.json.gz second.json.gz third.json.gz
 
 The history audit covers data only and counts failed runs separately. Each trace needs initial and final snapshots. A cold restart between runs can change the process identity. Unrecorded writes between traces invalidate the audit. Keep raw traces private. The CSV omits process and controller identifiers.
 
+If a client received an error, use `audit.py --acknowledged-only` to diagnose data integrity separately. The audit counts request errors, requires every attempted operation ID exactly once and checks that replaying the acknowledged writes accounts for the entire ledger. A failed request that changed the ledger causes the replay to fail. Keep the original failed result in the benchmark. See the [EC2 overload test](../../docs/ec2-validation.md#overload-and-recovery) for an example.
+
 ## Negative tests
 
 Use only the disposable lab with the named service active. Read `c4-migrate status` after each failure. Do not start another migration until recovery has finished.
 
-- To exercise nonconvergence, use `python3 -B tests/live/check.py stalled.json.gz 1 100 --ssh-config lab.conf --target-delta-ms 1 --expect-refusal`. The verifier requires an explicit convergence refusal before the gate closes. The 1 ms target may be reachable on different hardware.
+- To exercise nonconvergence, use `python3 -B tests/live/check.py stalled.json.gz 1 100 --ssh-config lab.conf --target-delta-ms 1 --expect-refusal`. The 1 ms target may be reachable on different hardware. The verifier accepts convergence limits, measured application pressure or an enforced readiness forecast above budget. All require a rollback before the gate closes. Check the receipt to distinguish causes.
 - On A, create `/run/c4-lab-drop-hold` or `/run/c4-lab-drop-activate` immediately before one move. The hook applies the action, removes the marker and drops its acknowledgement. Expect rollback for a failed hold and committed ownership for an ambiguous activation. Use `c4-migrate recover` for pending work.
 - On A, `python3 interrupt.py restoring` kills only the controller it started, checks the pending job and leaves it for `c4-migrate recover`. Other phases include `preparing`, `stopped`, `staged` and `cleaning`. Compare the printed snapshot with `/verify` through the proxy after recovery, with no concurrent requests. The `staged` test requires `--stage-stopped` and must roll back. The `cleaning` phase must preserve target ownership.
 - A reboot destroys RAM and staged images. For a deliberate reboot drill preserve the journal and original disk, try `recover` first, then follow the [explicit cold recovery procedure](../../docs/operations.md#incident-recovery). Check all durable records again. Do not replace the volume.

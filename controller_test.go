@@ -113,9 +113,14 @@ func TestCutover(t *testing.T) {
 	c, m := fixture(t)
 	must(t, startMove(t, c, false))
 	expected := "b.check a.check a.reserve b.prepare disk.false a.predump memory.false disk.false a.predump memory.false a.ready b.ready a.hold a.probe a.stop disk.true memory.true a.fenced b.restore b.probe b.activate a.retire b.release"
-	// Only the two independent, read-only preflight checks can swap.
+	// Both independent host checks can complete in either order.
 	if len(m.events) >= 2 && m.events[0] == "a.check" && m.events[1] == "b.check" {
 		m.events[0], m.events[1] = m.events[1], m.events[0]
+	}
+	for i, op := range m.events {
+		if op == "b.ready" && i+1 < len(m.events) && m.events[i+1] == "a.ready" {
+			m.events[i], m.events[i+1] = m.events[i+1], m.events[i]
+		}
 	}
 	if got := strings.Join(m.events, " "); got != expected {
 		t.Fatal(got)

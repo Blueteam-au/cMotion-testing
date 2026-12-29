@@ -50,6 +50,8 @@ func TestAdaptiveCutover(t *testing.T) {
 			c, m := fixture(t)
 			e := &measured{m, tc.memory, tc.disk}
 			c.cfg.Migration = tc.policy
+			// Isolate the transfer threshold from the optional extra pass for 500 ms.
+			c.cfg.Migration.PreferredPauseMS = 999
 			if tc.policy.TargetDeltaMS == 0 {
 				c.cfg.Migration.TargetDeltaMS = 150
 			}

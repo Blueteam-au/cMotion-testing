@@ -1,4 +1,6 @@
 """Recheck successful Compose traces and print timings without host or process identifiers."""
+from budget import timing_fields
+
 import argparse
 import csv
 from datetime import datetime
@@ -47,6 +49,57 @@ def check_rounds(rounds, sizes):
         require(sample["round"] == index and sample["decision"] == decision, "invalid round history")
         for layer in ("memory", "disk"):
             require(sample[layer + "Bytes"] == sizes[f"{layer}-{index}"], "inconsistent transfer size")
+
+
+def cutover_metrics(job):
+    """Keep legacy receipts replayable. All offsets are local to a worker."""
+    stops = job.get("sourceStop", {})
+    if stops or job.get("finalForecast"):
+        expected = {job["workload"] + "." + service for service in job["members"]["memory-final"]}
+        require(stops and set(stops) == expected, "missing per-service stop trace")
+        for stop in stops.values():
+            require(0 <= stop["dumpMs"] <= stop["dockerMs"] <= stop["unmountMs"] and stop["inspections"] > 0,
+                    "invalid stop timings")
+    huge = job.get("hugePages", {})
+    selected = job["policy"].get("hugePageMiB", {})
+    require(set(huge) == set(selected), "missing huge-page measurement")
+    for key, size in selected.items():
+        entry = huge[key]
+        require(entry["regionMiB"] == size and 0 <= entry["beforeKiB"] <= entry["afterKiB"] == size * 1024,
+                "unexpected huge-page backing")
+    forecast = job.get("finalForecast", {})
+    pace = job.get("pacing", {})
+    if pace:
+        require(0 < pace["round"] < len(job["rounds"]) and pace["released"]
+                and job["rounds"][pace["round"] - 1].get("paceNext"), "unconfirmed pacing release")
+        if job["policy"].get("paceMaxDelayMs"):
+            steps = [(i, s["paceDelayMs"]) for i, s in enumerate(job["rounds"]) if s.get("paceDelayMs")]
+            require(steps and len(steps) == pace["count"] and steps[-1] == (pace["round"], pace["delayMs"]),
+                    "incomplete progressive pacing history")
+            for i, delay in steps:
+                require(i > 0 and 0 < delay <= job["policy"]["paceMaxDelayMs"]
+                        and job["rounds"][i-1].get("nextDelayMs") == delay, "unexpected pacing step")
+    return {
+        **timing_fields(job),
+        "dump_ms": max((v["dumpMs"] for v in stops.values()), default=None),
+        "exit_observed_ms": max((v["exitMs"] for v in stops.values() if "exitMs" in v), default=None),
+        "docker_confirmed_ms": max((v["dockerMs"] for v in stops.values()), default=None),
+        "docker_wakeups": sum(bool(v.get("notified")) for v in stops.values()) if stops else None,
+        "inspections": sum(v["inspections"] for v in stops.values()) if stops else None,
+        "unmounted_ms": max((v["unmountMs"] for v in stops.values()), default=None),
+        "worker_prepare_ms": job["durationMs"].get("prepareHugePages"),
+        "ready_ms": job["durationMs"].get("ready"),
+        "source_probe_ms": job["durationMs"].get("sourceProbe"),
+        "worker_before_kib": sum(v["beforeKiB"] for v in huge.values()) if huge else None,
+        "worker_prepared_kib": sum(v["afterKiB"] for v in huge.values()) if huge else None,
+        "worker_retries": sum(v.get("retries", 0) for v in huge.values()) if huge else None,
+        "forecast_memory_bytes": forecast.get("memory", {}).get("finalBytes"),
+        "forecast_disk_bytes": forecast.get("disk", {}).get("finalBytes"),
+        "forecast_delta_ms": forecast.get("deltaMs"),
+        "forecast_pause_ms": forecast.get("pauseMs"),
+        "paced_round": pace.get("round"), "pace_ms": pace.get("elapsedMs"),
+        "guard_phase": job.get("guardPhase"),
+    }
 
 
 def report(directory):
@@ -103,6 +156,7 @@ def report(directory):
                                       for w in after["state"]["services"].values()),
         "switch_gap_ms": round(totals["switchGapMs"], 3), "max_gap_ms": round(totals["maxGapMs"], 3),
         "max_request_ms": round(totals["maxLatencyMs"], 3), "p99_request_ms": round(totals["p99Ms"], 3),
+        **cutover_metrics(job),
     }
 
 

@@ -1,0 +1,6 @@
+trial,workload,moves,writes,pings,worst_ms,p99_ms,offered_writes_s,outcome,http_errors,checker_exit,max_latency_ms,max_write_gap_ms,max_ping_gap_ms
+demo1,demo,8,4829,768,716.264,528.777,100,committed,0,0,716.264,523.225,714.819
+bulk1,bulk,6,10997,1850,886.971,501.483,100,committed,0,0,886.971,553.017,819.906
+demo-refusal,demo,0,676,103,330.848,301.127,100,policy-refusal,0,0,319.872,125.872,330.848
+demo2,demo,0,2088,14,5429.477,5123.74,200,readiness-refusal,1,1,5429.477,138.046,4955.012
+demo-recovery,demo,6,3807,607,748.373,515.873,100,committed,0,0,748.373,499.863,745.644

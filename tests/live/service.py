@@ -6,8 +6,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 boot = os.urandom(16).hex()
-memory = os.urandom(int(sys.argv[1]) * 2**20)
-ring = bytearray(8 * 2**20)
 data = Path("/data")
 port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
 payload_mib = int(sys.argv[3]) if len(sys.argv) > 3 else 64
@@ -21,6 +19,10 @@ if not payload.exists():
     (data / "new-payload").rename(payload)
 if payload.stat().st_size != payload_mib * 2**20:
     raise RuntimeError("invalid payload size")
+# Dirty pages for the initial file count against the same cgroup as the
+# resident working set. Finish writeback before allocating that working set.
+memory = os.urandom(int(sys.argv[1]) * 2**20)
+ring = bytearray(8 * 2**20)
 ledger = (data / "ledger").open("a+b", buffering=0)
 sequence = ledger.tell() // 4096
 state = hashlib.sha256(boot.encode()).digest()

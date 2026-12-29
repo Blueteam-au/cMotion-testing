@@ -1,4 +1,6 @@
 """Exercise the full Compose project under writes from B. Run from the workstation."""
+from budget import hold_to_activate, pressure_refusal, readiness_refusal, timing_fields
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -203,7 +205,8 @@ def verify_refusal(receipt, events, capacity=False):
         error = events[-1]["error"]
         events = events[:-1]
     require(events and all(e["id"] == receipt["id"] for e in events), "unrelated receipt")
-    require(receipt["phase"] == "rolled-back" and receipt.get("rounds"), "missing pre-copy rollback")
+    pressure = pressure_refusal(receipt)
+    require(receipt["phase"] == "rolled-back" and (receipt.get("rounds") or pressure), "missing pre-copy rollback")
     if capacity:
         # Recovery reloads the last durable sample. This fixture has room for
         # the baseline only. The old implementation recorded a second full
@@ -212,6 +215,11 @@ def verify_refusal(receipt, events, capacity=False):
         require("predump: insufficient staging capacity" in error and len(receipt["rounds"]) == 1
                 and receipt["rounds"][0]["decision"] == "baseline" and "transfer-memory-0" in durations
                 and "transfer-memory-1" not in durations, "expected refusal before sending the first delta")
+    elif pressure:
+        require("application pressure outside limits" in error and "drain" not in receipt["durationMs"],
+                "missing confirmed pressure refusal")
+    elif "predicted growth during readiness" in error:
+        require(readiness_refusal(receipt), "expected an over-budget readiness forecast")
     else:
         require(receipt["rounds"][-1]["decision"] in {"round-limit", "stalled", "timeout"},
                 "expected a convergence refusal")
@@ -223,6 +231,42 @@ def check_continuation(previous_owner, owner, before, current):
     require(previous_owner == owner and before["route"] == owner["node"] == current["route"],
             "previous audit has a different owner")
     validate_state(current["state"], before["state"]["seq"], before["state"])
+
+
+def verify_interruption(requested, proof, receipt, expected, events):
+    phase = "preparing" if requested == "paced" else requested
+    identity = {"id": receipt["id"], "node": expected, "phase": phase}
+    matched = [e for e in events if e.get("phase") == phase and e.get("id") == receipt["id"]]
+    require(receipt.get("guardPhase") == phase and matched, "missing guarded interruption phase")
+    if requested == "paced":
+        leased, released = proof.get("leasedRound"), proof.get("releasedRound")
+        pace = receipt.get("pacing", {})
+        rounds = receipt.get("rounds", [])
+        require(receipt["phase"] == "rolled-back" and not receipt.get("downtime")
+                and pace.get("released") and pace.get("round") == released
+                and type(leased) is int and type(released) is int and 0 < leased <= released < 16
+                and any(e.get("sample", {}).get("paceDelayMs") for e in matched)
+                and any(s.get("paceDelayMs") for s in rounds), "unverified pacing interruption")
+        # The controller can replace the lease between logging the sample
+        # and receiving SIGKILL. Both steps are bounded by the journal.
+        require(leased >= next(i for i, s in enumerate(rounds) if s.get("paceDelayMs"))
+                and released <= len(rounds), "lease outside the live pass history")
+        identity.update(leasedRound=leased, releasedRound=released)
+    require(proof == identity, "wrong guarded recovery")
+
+
+def inject_fault(args, ssh, output):
+    if args.interrupt_staged:
+        from stack_stage import interrupt
+        return interrupt(ssh, output, args.project, args.drop_activate, args.recovery_delay_ms)
+    command = ["interrupt-phase", args.project, args.interrupt_phase] if args.interrupt_phase else [
+        "lose-activation", args.project]
+    with (output / "events.jsonl").open("w") as err:
+        proof = json.loads(subprocess.check_output(
+            [*ssh, "a", "python3", "-B", "lab/stack_stage.py", *command], stderr=err))
+    if args.interrupt_phase:
+        (output / "interruption.json").write_text(json.dumps(proof))
+    return proof
 
 
 def drive(args):
@@ -274,15 +318,17 @@ def drive(args):
                 pages["preparedKiB"] = call(source, *remote, "--huge-page-kib")
                 print("preparation under writes", pages, flush=True)
             print("writer active, starting live migration", flush=True)
-            if args.interrupt_staged:
-                from stack_stage import interrupt
-                proof = interrupt(ssh, output, args.project, args.drop_activate)
-                failed = True
-            elif args.drop_activate:
-                with (output / "events.jsonl").open("w") as err:
-                    proof = json.loads(subprocess.check_output(
-                        [*ssh, "a", "python3", "-B", "lab/stack_stage.py", "lose-activation", args.project], stderr=err))
-                failed = False
+            fault_error = None
+            if args.interrupt_staged or args.interrupt_phase or args.drop_activate:
+                try:
+                    proof = inject_fault(args, ssh, output)
+                    if args.drop_activate:
+                        (output / "activation.json").write_text(json.dumps(proof))
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    # A refusal can prevent us from reaching the requested fault.
+                    # Audit a completed transaction before failing the test.
+                    fault_error = exc
+                failed = args.rollback
             else:
                 with (output / "events.jsonl").open("w") as err, (output / "result.json").open("w") as out:
                     move = ["c4-migrate"]
@@ -292,15 +338,13 @@ def drive(args):
                         move += ["--target-delta-ms", str(args.delta_ms)]
                     moved = subprocess.run([*ssh, "a", *move, "move", args.project, target], stderr=err, stdout=out)
                 failed = bool(moved.returncode)
-            if args.drop_activate:
-                (output / "activation.json").write_text(json.dumps(proof))
             time.sleep(.75)
         finally:
             client.stdin.close()
             client.wait(timeout=30)
     current = call("a", "c4-migrate", "status")
     (output / "status.json").write_text(json.dumps(current))
-    if current.get("active") or failed != args.rollback or client.returncode:
+    if fault_error or current.get("active") or failed != args.rollback or client.returncode:
         print((output / "events.jsonl").read_text()[-2400:], file=sys.stderr)
     require(not current.get("active"), "incomplete job")
     require(client.returncode == 0, "client lost writes or failed")
@@ -312,26 +356,20 @@ def drive(args):
     total = summarize(rows)
     print(json.dumps(total), flush=True)
     owner = current["owners"][args.project]
-    expected = source if args.rollback else target
-    require(owner["node"] == expected and current["last"]["workload"] == args.project, "unexpected owner")
-    require(failed == args.rollback, "unexpected migration result")
-    require(current["last"]["phase"] == ("rolled-back" if args.rollback else "committed"), "bad receipt")
+    # Audit the actual durable outcome even if a run expected to commit was
+    # refused. Report the mismatch after preserving all evidence.
+    job = current["last"]
+    require(job["phase"] in ("rolled-back", "committed"), "bad receipt")
+    reverted = job["phase"] == "rolled-back"
+    expected = source if reverted else target
+    require(owner["node"] == expected and job["workload"] == args.project
+            and job["from"] == status["owners"][args.project]
+            and owner == job["from" if reverted else "to"], "unexpected owner")
     require(current["last"]["id"] != (status.get("last") or {}).get("id"), "stale migration receipt")
-    events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()
-              if line.startswith("{")]
-    if args.interrupt_staged:
-        witness = json.loads((output / "frozen.json").read_text())
-        require(witness["id"] == current["last"]["id"] and witness["node"] == target, "wrong witness")
-    elif args.rollback:
-        verify_refusal(current["last"], events, capacity=args.expect_capacity)
-    else:
-        require(any(e["phase"] == "staged" and e["id"] == current["last"]["id"] for e in events),
-                "missing stopped barrier")
-    if args.drop_activate:
-        accepted = [r for r in rows if r["route"] == expected and proof["first"] < r["seq"] <= proof["last"]]
-        require(proof["id"] == current["last"]["id"] and proof["node"] == expected and len(accepted) >= 3,
-                "missing client evidence during uncertain activation")
-    require(total["switches"] == int(not args.rollback) and rows[0]["route"] == source
+    if not reverted:
+        from stack_report import cutover_metrics
+        print("cutover", cutover_metrics(current["last"]), flush=True)
+    require(total["switches"] == int(not reverted) and rows[0]["route"] == source
             and rows[-1]["route"] == expected, "wrong handoff")
     print("checking all memory, mounted files and ledger entries", flush=True)
     with ThreadPoolExecutor(2) as pool:
@@ -351,21 +389,47 @@ def drive(args):
     trace.unlink()
     print("all five process tokens, memory, file and ledger checks passed", flush=True)
     (output / "summary.json").write_text(json.dumps(total))
+    if fault_error:
+        raise RuntimeError("fault injection failed, see events.jsonl") from fault_error
+    events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()
+              if line.startswith("{")]
+    if args.interrupt_phase:
+        verify_interruption(args.interrupt_phase, proof, job, expected, events)
+    elif args.interrupt_staged:
+        witness = json.loads((output / "frozen.json").read_text())
+        require(witness["id"] == current["last"]["id"] and witness["node"] == target, "wrong witness")
+    elif reverted and args.rollback:
+        verify_refusal(current["last"], events, capacity=args.expect_capacity)
+    elif not reverted:
+        require(any(e.get("phase") == "staged" and e["id"] == current["last"]["id"] for e in events),
+                "missing stopped barrier")
+    if args.drop_activate:
+        accepted = [r for r in rows if r["route"] == expected and proof["first"] < r["seq"] <= proof["last"]]
+        require(proof["id"] == current["last"]["id"] and proof["node"] == expected and len(accepted) >= 3,
+                "missing client evidence during uncertain activation")
+    if job.get("downtime") or not reverted:
+        held = hold_to_activate(job) if reverted else timing_fields(job)["hold_to_activate_ms"]
+        require(held is None or held < args.budget, "hold through activation exceeded budget")
     require(total["maxGapMs"] < args.budget and total["maxLatencyMs"] < args.budget, "client budget exceeded")
+    require(failed == reverted == args.rollback, "unexpected migration result")
 
 
 def main():
+    from stack_stage import BEFORE_COMMIT, AFTER_COMMIT
     parser = argparse.ArgumentParser()
     parser.add_argument("project", choices=PORTS)
     parser.add_argument("--config", type=Path, default=Path("lab.conf"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--previous", type=Path, help="reuse the last verified destination as the next baseline")
-    parser.add_argument("--budget", type=int, default=5000)
+    parser.add_argument("--budget", type=int, default=1000)
     parser.add_argument("--delta-ms", type=int)
     parser.add_argument("--disk-verification", choices=("stream", "readback"))
     parser.add_argument("--rollback", action="store_true", help="expect convergence refusal before traffic hold")
     parser.add_argument("--expect-capacity", action="store_true", help="expect refusal before sending a layer")
     parser.add_argument("--interrupt-staged", action="store_true")
+    parser.add_argument("--interrupt-phase", choices=BEFORE_COMMIT + AFTER_COMMIT + ("paced",),
+                        help="interrupt the lab controller and require automatic guard recovery at this phase")
+    parser.add_argument("--recovery-delay-ms", type=int, default=0, help="delay manual recovery after --interrupt-staged")
     parser.add_argument("--collapse", action="store_true", help="request huge pages before moving the huge fixture")
     parser.add_argument("--drop-activate", action="store_true", help="lose acknowledgement after activation")
     group = parser.add_mutually_exclusive_group()
@@ -375,19 +439,25 @@ def main():
     group.add_argument("--state", action="store_true")
     group.add_argument("--huge-page-kib", action="store_true")
     args = parser.parse_args()
+    if args.budget < 1:
+        parser.error("provide a positive interruption budget")
+    if args.recovery_delay_ms and (not args.interrupt_staged or not 0 < args.recovery_delay_ms <= 10000):
+        parser.error("recovery delay requires --interrupt-staged and 1..10000 ms")
     if args.collapse and args.project != "huge":
         parser.error("--collapse applies only to the disposable huge fixture")
+    if args.interrupt_phase and (args.interrupt_staged or args.drop_activate):
+        parser.error("use one interruption scenario at a time")
     if args.expect_capacity:
-        if args.interrupt_staged or args.drop_activate:
+        if args.interrupt_staged or args.interrupt_phase or args.drop_activate:
             parser.error("capacity refusal cannot be combined with a cutover fault")
         args.rollback = True
-    if args.interrupt_staged or args.drop_activate:
+    if args.interrupt_staged or args.interrupt_phase or args.drop_activate:
         allowed = ("pocket", *HIGH_WRITE)
         if args.project not in allowed or args.delta_ms or args.disk_verification:
             parser.error(f"fault injection requires one of {allowed} with its configured budget")
         if args.rollback:
             parser.error("convergence refusal cannot be combined with a cutover fault")
-        args.rollback = args.interrupt_staged
+        args.rollback = args.interrupt_staged or args.interrupt_phase in BEFORE_COMMIT + ("paced",)
     if not any((args.audit, args.snapshot, args.writer, args.state, args.huge_page_kib)):
         if not args.output:
             parser.error("--output must be a fresh directory")

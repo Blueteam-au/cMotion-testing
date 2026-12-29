@@ -1,4 +1,6 @@
 """Render identical workload definitions for two disposable guests."""
+from budget import add_policy, migration
+
 import argparse
 import json
 from pathlib import Path
@@ -11,9 +13,10 @@ parser.add_argument("memory", type=int)
 parser.add_argument("disk", type=int)
 parser.add_argument("--sqlite", action="store_true", help="also create an SQLite test definition")
 parser.add_argument("--bulk", action="store_true", help="also create a 2 GiB RAM, 4 GiB disk definition")
-parser.add_argument("--subsecond-policy", action="store_true", help="use the calibrated 1,000 ms lab admission policy")
+parser.add_argument("--subsecond-policy", action="store_true", help="use the original 35 ms transfer target with a subsecond limit")
 parser.add_argument("--stage-stopped", action="store_true", help="verify a stopped Docker task before continuing it")
 parser.add_argument("--baseline-disk-mibps", type=int, help="limit the first live disk payload in MiB/s")
+add_policy(parser, "balanced")
 args = parser.parse_args()
 
 
@@ -36,13 +39,16 @@ if args.bulk:
     workloads["bulk"] = bulk
 
 config = {
+    "migration": migration(args),
     "node": args.node, "controller": "a",
     "nodes": {"a": {"address": args.a}, "b": {"address": args.b, "ssh": "c4-b"}},
     "hook": "/root/lab/handoff.py",
     "workloads": workloads,
 }
 if args.subsecond_policy:
-    config["migration"] = {"targetDeltaMs": 35, "maxPauseMs": 1000, "overheadMs": 700}
+    if args.target_delta_ms and args.target_delta_ms != 35:
+        parser.error("--subsecond-policy already sets a 35 ms target")
+    config["migration"].update(targetDeltaMs=35)
 if args.stage_stopped:
     config.setdefault("migration", {})["stageStopped"] = True
 if args.baseline_disk_mibps is not None:

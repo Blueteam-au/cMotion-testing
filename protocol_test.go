@@ -128,3 +128,52 @@ func TestReadControlFraming(t *testing.T) {
 		}
 	}
 }
+
+func TestFeedbackAcknowledgementsAndPacingSequence(t *testing.T) {
+	cfg := sample()
+	p := progressivePolicy().defaults()
+	j := Job{ID: uid(), Name: "shop", From: Owner{Node: "a"}, To: Owner{Node: "b"}, Policy: &p, Pacing: &Pacing{Round: 5, DelayMS: 100}}
+	dir := t.TempDir()
+	cfg.Hook = filepath.Join(dir, "hook")
+	request := filepath.Join(dir, "input")
+	reply := func(event, fields string) {
+		body := `{"version":1,"id":"` + j.ID + `","event":"` + event + `","node":"a","ok":true` + fields + `}`
+		must(t, os.WriteFile(cfg.Hook, []byte("#!/bin/sh\ncat >'"+request+"'\nprintf '%s\\n' '"+body+"'\n"), 0700))
+	}
+	for _, fields := range []string{"", `,"healthy":true`, `,"inFlight":2,"latencyMs":30`, `,"healthy":true,"latencyMs":5,"inFlight":-1`, `,"healthy":true,"latencyMs":5,"inFlight":0,"extra":"bad"`} {
+		reply("observe", fields)
+		if _, err := observeHook(t.Context(), cfg, j, nil); err == nil {
+			t.Fatalf("accepted %s", fields)
+		}
+	}
+	reply("observe", `,"healthy":true,"latencyMs":15,"inFlight":2`)
+	f, err := observeHook(t.Context(), cfg, j, nil)
+	must(t, err)
+	if f != (Feedback{Healthy: true, LatencyMS: 15, InFlight: 2}) {
+		t.Fatal(f)
+	}
+	var msg handoff
+	must(t, read(request, &msg))
+	if msg.HealthPath != "/health" || msg.Port != 8080 || msg.Event != "observe" {
+		t.Fatal(msg)
+	}
+	for _, s := range []string{"", `,"round":4,"delayMs":100`, `,"round":5,"delayMs":25`} {
+		reply("pace", s)
+		if runHook(t.Context(), cfg, j, "pace", "a") == nil {
+			t.Fatalf("accepted %s", s)
+		}
+	}
+	reply("pace", `,"round":5,"delayMs":100`)
+	must(t, runHook(t.Context(), cfg, j, "pace", "a"))
+	msg = handoff{}
+	must(t, read(request, &msg))
+	if msg.DelayMS != 100 || msg.Round != 5 || msg.LeaseMS != 30000 {
+		t.Fatal(msg)
+	}
+	reply("unpace", `,"round":5`)
+	must(t, runHook(t.Context(), cfg, j, "unpace", "a"))
+	reply("unpace", `,"round":4`)
+	if runHook(t.Context(), cfg, j, "unpace", "a") == nil {
+		t.Fatal("accepted stale release")
+	}
+}

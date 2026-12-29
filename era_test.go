@@ -182,3 +182,68 @@ func TestChangedBlocksReplacesPriorReport(t *testing.T) {
 		t.Fatal("returned partial report")
 	}
 }
+
+func TestRollingEpochWaitsForSyncAndCompletedScan(t *testing.T) {
+	n := &node{epoch: 10}
+	failed := func() error { return os.ErrInvalid }
+	if n.stageEpoch(12, false, failed) == nil || n.epoch != 10 || n.nextEpoch != 0 {
+		t.Fatal("advanced an unsynced epoch")
+	}
+	must(t, n.stageEpoch(12, true, failed))
+	if n.nextEpoch != 0 {
+		t.Fatal("advanced after unmount")
+	}
+	synced := 0
+	must(t, n.stageEpoch(12, false, func() error { synced++; return nil }))
+	if synced != 1 || n.epoch != 10 || n.nextEpoch != 12 {
+		t.Fatal("lost overlap before a successful send")
+	}
+	n.finishEpoch(os.ErrInvalid)
+	if n.epoch != 10 || n.nextEpoch != 0 {
+		t.Fatal("committed failed pass")
+	}
+	must(t, n.stageEpoch(12, false, func() error { synced++; return nil }))
+	n.finishEpoch(nil)
+	if n.epoch != 12 || n.nextEpoch != 0 || synced != 2 {
+		t.Fatal("did not advance after success")
+	}
+	if n.stageEpoch(11, false, func() error { return nil }) == nil {
+		t.Fatal("accepted counter rollback")
+	}
+}
+
+func TestVerifyRollingSnapshotAfterRepeatedWrites(t *testing.T) {
+	for _, missed := range []bool{false, true} {
+		src, dst := diskPair(t)
+		src.tracked, dst.tracked = true, true
+		for i := 0; i < 5; i++ {
+			final := i == 4
+			if i > 0 {
+				src.dirty = make(blockMap, len(src.sums))
+			}
+			if i == 1 || i == 2 {
+				f, err := os.OpenFile(src.path, os.O_WRONLY, 0)
+				must(t, err)
+				_, err = f.WriteAt([]byte{byte(i)}, eraBlockBytes+20)
+				must(t, err)
+				must(t, f.Close())
+				if !missed || i == 1 {
+					src.dirty[1] = 1
+				}
+			}
+			var out bytes.Buffer
+			err := src.send(final, &out)
+			if final && missed {
+				if err == nil {
+					t.Fatal("missed repeated write was hidden by an earlier snapshot")
+				}
+				continue
+			}
+			must(t, err)
+			must(t, dst.receive(final, reader(out.Bytes())))
+			if !bytes.Equal(content(t, src.path), content(t, dst.path)) {
+				t.Fatal("lost update", i)
+			}
+		}
+	}
+}

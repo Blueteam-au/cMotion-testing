@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -727,5 +728,48 @@ func TestParallelReadbackRanges(t *testing.T) {
 	must(t, f.Truncate(int64(touched[len(touched)-1])*eraBlockBytes))
 	if d.rereadBlocks(f, buf, touched, observed) == nil {
 		t.Fatal("accepted truncated readback")
+	}
+}
+
+func TestMappedDeltasAfterVerifiedBaseline(t *testing.T) {
+	src, dst := diskPair(t)
+	src.tracked, dst.tracked = true, true
+	src.selective, dst.selective = true, true
+	var wire bytes.Buffer
+	must(t, src.send(false, &wire))
+	must(t, dst.receive(false, reader(wire.Bytes())))
+	src.dirty = make(blockMap, len(src.sums))
+	src.dirty[0] = 1
+	device, err := os.OpenFile(dst.path, os.O_RDWR, 0)
+	must(t, err)
+	defer device.Close()
+	for i, final := range []bool{false, false, true} {
+		f, err := os.OpenFile(src.path, os.O_WRONLY, 0)
+		must(t, err)
+		_, err = f.WriteAt([]byte{byte(i)}, 1024)
+		must(t, err)
+		must(t, f.Close())
+		wire.Reset()
+		must(t, src.send(final, &wire))
+		must(t, dst.receiveOn(final, reader(wire.Bytes()), device))
+		if dst.readbackBytes != eraBlockBytes || !bytes.Equal(content(t, src.path), content(t, dst.path)) {
+			t.Fatal("mapped delta not synced and verified", i)
+		}
+	}
+	replacement := dst.path + ".new"
+	must(t, os.WriteFile(replacement, content(t, dst.path), 0600))
+	must(t, os.Rename(replacement, dst.path))
+	if err := dst.receiveOn(false, reader(wire.Bytes()), device); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("replaced backing file", err)
+	}
+}
+
+func TestMappedLivePassCannotFallBackToRaw(t *testing.T) {
+	_, dst := diskPair(t)
+	dst.selective = true
+	n := &node{w: Workload{Volume: &Volume{Target: "/data", SizeMiB: 4}}, disk: *dst}
+	err := n.stream(Request{Op: "receive", Layer: "disk", Round: 1}, reader(nil), nil)
+	if err == nil || err.Error() != "missing prepared device" {
+		t.Fatal(err)
 	}
 }

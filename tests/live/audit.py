@@ -16,4 +16,7 @@ def load(paths):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("traces", type=Path, nargs="+", help="all traces since bootstrap, in order")
-    print(json.dumps(audit(load(parser.parse_args().traces)), indent=2))
+    parser.add_argument("--acknowledged-only", action="store_true",
+                        help="report request errors and verify that only acknowledged writes reached the ledger")
+    args = parser.parse_args()
+    print(json.dumps(audit(load(args.traces), acknowledged_only=args.acknowledged_only), indent=2))

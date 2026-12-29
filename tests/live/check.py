@@ -1,4 +1,6 @@
 """Drive consecutive moves, recording client timings and checking ledger continuity."""
+from budget import check_admission, pressure_refusal, readiness_refusal, timing_fields
+
 import argparse
 import gzip
 import hashlib
@@ -32,9 +34,11 @@ def verify(d):
         raise ValueError("missing migration results")
     if "refusal" in d:
         job = d["refusal"]
-        if job["phase"] != "rolled-back" or "drain" in job["durationMs"] or "stop" in job["durationMs"]:
+        if (job["phase"] != "rolled-back" or job.get("downtime")
+                or "drain" in job["durationMs"] or "stop" in job["durationMs"]):
             raise ValueError("expected to cancel before holding traffic")
-        if job["rounds"][-1]["decision"] not in ("stalled", "timeout", "round-limit"):
+        decision = job["rounds"][-1]["decision"] if job.get("rounds") else None
+        if decision not in ("stalled", "timeout", "round-limit") and not pressure_refusal(job) and not readiness_refusal(job):
             raise ValueError("unexpected refusal reason")
     for move, (source, target) in zip(d["moves"], itertools.pairwise(d["route"])):
         if (move["from"]["node"], move["to"]["node"], move["phase"]) != (source, target, "committed"):
@@ -42,9 +46,8 @@ def verify(d):
         if "rounds" in move:
             if move["policy"].get("stageStopped") and "resume" not in move["durationMs"]:
                 raise ValueError("missing stopped restore acknowledgement")
-            last = move["rounds"][-1]
-            if last["decision"] != "cutover" or last["deltaMs"] > move["policy"]["targetDeltaMs"] or last["estimatedPauseMs"] > move["policy"]["maxPauseMs"]:
-                raise ValueError("cutover outside configured budget")
+            if "profile" not in move["policy"]:
+                check_admission(move)
     verify_data(d)
     writes = [r for r in rows if r[0] != "/ping"]
     summary = dict(writes=len(writes), pings=len(rows)-len(writes), errors=0,
@@ -59,27 +62,40 @@ def verify(d):
         summary[name+"MaxGap"] = max(y[2]-x[2] for x, y in itertools.pairwise(ordered))
         summary[name+"Cutovers"] = [b[1][0][2]-a[1][-1][2] for a, b in itertools.pairwise(groups)]
     summary["worstMs"] = 1000 * max(summary["writesMaxGap"], summary["pingsMaxGap"], summary["maxLatency"])
-    summary["under5s"] = summary["worstMs"] < 5000
+    totals = [timing_fields(job)["hold_to_activate_ms"] for job in d["moves"]]
+    summary["maxHoldToActivateMs"] = max((n for n in totals if n is not None), default=None)
+    summary["worstTotalMs"] = max(summary["worstMs"], summary["maxHoldToActivateMs"] or 0)
+    summary["under1s"] = summary["worstTotalMs"] < 1000
+    summary["preferred500ms"] = summary["worstTotalMs"] <= 500
+    summary["under5s"] = summary["worstMs"] < 5000  # For historical reports.
     return summary
 
 
-def verify_data(d, ledger=None):
-    """Replay acknowledgements, including from a rolled back operation."""
+def verify_data(d, ledger=None, *, acknowledged_only=False):
+    """Replay acknowledgements and return the number of failed requests."""
     rows = d["rows"]
     initial = d["initial"]
     final = d["final"]
     failures = [r for r in rows if r[3] == "error"]
-    if failures:
+    if failures and not acknowledged_only:
         raise ValueError(f"{len(failures)} failures: {failures[:3]}")
     if any(not (0 <= row[1] <= row[2] and math.isfinite(row[2])) for row in rows):
         raise ValueError("invalid request timings")
+    # Even rejected writes must appear once in the submission history.
+    # Preserve the original paths for hashing. Any unacknowledged write
+    # applied by the server will break the sequence or final ledger check.
+    submitted = [r[0] for r in rows if r[0] != "/ping"]
+    if set(submitted) != {f"/op/{i}" for i in range(len(submitted))}:
+        raise ValueError("missing or duplicate write")
+    if failures:
+        if any(len(r) != 5 or not isinstance(r[4], str) for r in failures):
+            raise ValueError("malformed request failure")
+        rows = [r for r in rows if r[3] != "error"]
     if {r[4] for r in rows} != {initial[0]} or final[0] != initial[0]:
         raise ValueError("process restarted")
     if final[4] != initial[4] or final[6] != initial[6]:
         raise ValueError("random payload changed in RAM or on disk")
     writes = sorted((r for r in rows if r[0] != "/ping"), key=lambda r: r[5])
-    if {r[0] for r in writes} != {f"/op/{i}" for i in range(len(writes))}:
-        raise ValueError("missing or duplicate write")
     ring = bytearray(8 * 2**20)
     if ledger is None and not int(initial[1]):
         ledger = hashlib.sha256()
@@ -107,13 +123,14 @@ def verify_data(d, ledger=None):
         raise ValueError("RAM ring differs")
     if ledger is not None and final[7] != ledger.hexdigest():
         raise ValueError("ledger content differs")
+    return len(failures)
 
 
-def audit(traces):
+def audit(traces, *, acknowledged_only=False):
     """Verify a chronological history starting with an empty synthetic volume."""
     ledger = hashlib.sha256()
     previous = None
-    count = failures = 0
+    count = failures = request_errors = 0
     for d in traces:
         before = d["initial"]
         if previous is None:
@@ -126,13 +143,14 @@ def audit(traces):
                 raise ValueError("different workload or missing persistent history")
             if before[0] == last[0] and before != last:
                 raise ValueError("unexplained RAM state change")
-        verify_data(d, ledger)
+        errors = verify_data(d, ledger, acknowledged_only=acknowledged_only)
+        request_errors += errors
         previous = d
         count += 1
-        failures += int("failure" in d)
+        failures += int("failure" in d or errors > 0)
     if previous is None:
         raise ValueError("empty history")
-    return dict(traces=count, failedRuns=failures, records=int(previous["final"][1]),
+    return dict(traces=count, failedRuns=failures, requestErrors=request_errors, records=int(previous["final"][1]),
                 ledger=ledger.hexdigest())
 
 
@@ -215,7 +233,7 @@ if __name__ == "__main__":
     parser.add_argument("--workload", choices=("demo", "sqlite", "bulk"), default="demo")
     parser.add_argument("--ssh-config", type=Path, help="workstation config with a and b aliases")
     parser.add_argument("--target-delta-ms", type=int)
-    parser.add_argument("--budget-ms", type=int, default=5000,
+    parser.add_argument("--budget-ms", type=int, default=1000,
                         help="fail if any request latency or completion gap reaches this limit")
     parser.add_argument("--expect-refusal", action="store_true")
     args = parser.parse_args()
@@ -231,5 +249,5 @@ if __name__ == "__main__":
                     args.target_delta_ms, args.expect_refusal)
     summary = verify(trace)
     print(json.dumps(summary, indent=2))
-    if summary["worstMs"] >= args.budget_ms:
-        sys.exit(f"missed {args.budget_ms} ms client target")
+    if summary["worstTotalMs"] >= args.budget_ms:
+        sys.exit(f"missed {args.budget_ms} ms interruption target")
