@@ -10,9 +10,9 @@ This experiment is confined to disposable x86-64 Linux guests and the single-thr
 | `freeze` | Final checkpoint with CRIU `leave-stopped`, check the stopped task, freeze the cgroup, then freeze ext4 | Thaw the filesystem while the task remains frozen, kill the exact container, confirm exit and unmount |
 | `overlap` | After draining requests and probing the source, start the ext4 freeze alongside the final checkpoint. Wait for both, check the stopped task and freeze the cgroup | Same retirement as `freeze` |
 
-Every mode copies live deltas before the hold. The frozen modes require a successful filesystem freeze before sending final data. The disk stays mounted. C4 reads the tracked blocks from that device and checks receiver readback. The experiment does not create an independent disk snapshot. During the handoff C4 rechecks the task and cgroup state, saved freeze phase and device identity. The evidence for the filesystem freeze is the successful ioctl and the recorded phase. An outside administrator could invalidate that evidence by thawing the volume.
+Every mode copies live deltas before the hold. The frozen modes require a successful filesystem freeze before sending final data. The disk stays mounted. cMotion reads the tracked blocks from that device and checks receiver readback. The experiment does not create an independent disk snapshot. During the handoff cMotion rechecks the task and cgroup state, saved freeze phase and device identity. The evidence for the filesystem freeze is the successful ioctl and the recorded phase. An outside administrator could invalidate that evidence by thawing the volume.
 
-The receiver starts behind the closed ingress gate. C4 verifies the receiver digest and checks the source fence again before committing ownership and activating the route. On a pre-commit failure it must discard the receiver before it can thaw the original writer. A committed handoff must finish on the destination. Never manually resume the old process after ownership has changed.
+The receiver starts behind the closed ingress gate. cMotion verifies the receiver digest and checks the source fence again before committing ownership and activating the route. On a pre-commit failure it must discard the receiver before it can thaw the original writer. A committed handoff must finish on the destination. Never manually resume the old process after ownership has changed.
 
 The overlap test depends on a quiescent application once all requests have drained. Background writes or application activity during restore can violate that assumption or block on the filesystem freeze. The cgroup and the filesystem controls are local to one kernel. This test does not establish a durable fence across reboots, independent controllers, external side effects or faults during cleanup.
 
@@ -31,7 +31,7 @@ python3 -B tests/live/config.py "$NODE" 10.242.99.1 10.242.99.2 512 1024 \
   --max-latency-ms 350 --max-in-flight 32 > tests/live/config.json
 ```
 
-After activating both guests, check `c4-migrate validate` and confirm `c4-migrate lab-cutover-version` prints `frozen-source-v1`. Verify matching worker hashes. In `/root/lab`, run `python3 -B wan_proxy.py "$name"` on B and then A for each selected workload. Start each workload only when ready to test it. All labels must be fresh and alphanumeric on both the workstation and A.
+After activating both guests, check `cmotion validate` and confirm `cmotion lab-cutover-version` prints `frozen-source-v1`. Verify matching worker hashes. In `/root/lab`, run `python3 -B wan_proxy.py "$name"` on B and then A for each selected workload. Start each workload only when ready to test it. All labels must be fresh and alphanumeric on both the workstation and A.
 
 ## Run a comparison
 
@@ -39,7 +39,7 @@ From the operator workstation, with the same `lab.conf` as the WAN test, define 
 
 ```sh
 run_cutover_trial() {
-  ssh -F lab.conf a "c4-migrate bootstrap $1 a && c4-migrate health $1 && c4-migrate check $1 b" &&
+  ssh -F lab.conf a "cmotion bootstrap $1 a && cmotion health $1 && cmotion check $1 b" &&
     python3 -B tests/live/transport.py lab.conf "$1" "$1" --rate 20 --cutover "$2"
 }
 
@@ -70,7 +70,7 @@ For the separate 100 writes/s comparison, keep the same configuration and start 
 Use a separate fresh workload. The lab flag forces an error after the receiver has restored successfully and the source fence has been checked again. Leave the original worker SSH path available even in direct mode. A one-use data receiver cannot be reused for recovery.
 
 ```sh
-ssh -F lab.conf a 'c4-migrate bootstrap ledger5 a && c4-migrate check ledger5 b'
+ssh -F lab.conf a 'cmotion bootstrap ledger5 a && cmotion check ledger5 b'
 python3 -B tests/live/transport.py lab.conf ledger5 rollback3 --rate 20 \
   --cutover overlap --abort-after-probe ssh
 ```
@@ -93,6 +93,6 @@ Reuse is limited to a deliberate failure at a known point after the final verifi
 
 ## Verify and remove the lab
 
-The runner saves a compressed trace, log, final status and summary next to `lab.conf`. A completed move can miss the time target. Check ownership and the trace before classifying a nonzero exit. A failed pre-commit recovery can leave a frozen task and an inaccessible filesystem. Keep ingress closed if the owner is uncertain. Inspect `c4-migrate status` and use the matching lab build for recovery.
+The runner saves a compressed trace, log, final status and summary next to `lab.conf`. A completed move can miss the time target. Check ownership and the trace before classifying a nonzero exit. A failed pre-commit recovery can leave a frozen task and an inaccessible filesystem. Keep ingress closed if the owner is uncertain. Inspect `cmotion status` and use the matching lab build for recovery.
 
 For successful moves, run `python3 -B tests/live/check.py LABEL.json.gz` and compare the device, task and phase records in the log with `sourceStop` in the status. Confirm exactly one running application on the recorded owner. Read `/verify` through A for each service again, one at a time, and match the entire response to the trace's `final` array. Confirm that no one-use ticket, TCP listener or recovery guard remains. Destroy the disposable guests, temporary keys, network rules and storage.

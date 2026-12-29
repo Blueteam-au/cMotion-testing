@@ -1,7 +1,7 @@
 # Disposable test guests only. Restrict ingress with a private security group.
 { pkgs, ... }: {
   imports = [ ../../nix/module.nix ];
-  services.c4-migrate = {
+  services.cmotion = {
     enable = true;
     lazyRestore = true;
     volumeTracking = "era";

@@ -68,7 +68,7 @@ for NODE in a b; do
     --pace-lease-ms 30000 > "$base-stack.json"
   jq -s '.[0].workloads as $single | .[1] | .workloads = ($single + (.workloads | {pocket,churn,huge}))' \
     "$base-single.json" "$base-stack.json" > "$base.json"
-  ./c4-migrate --config "$base.json" validate
+  ./cmotion --config "$base.json" validate
 done
 ```
 
@@ -170,7 +170,7 @@ These early comparisons kept the transfer and pause limits the same at each link
 | `churn` A → B | 850 | `c06-release`, `c09-comp` | 271 → 99 | 916 → 694 |
 | `churn` B → A | 850 | `c07-release`, `c10-comp` | 289 → 98 | 928 → 698 |
 
-In `c09-comp`, the final 24.32 MiB of RAM took 2.73 MiB of image payload on the wire. The full transfer still included disk data, scans, verification and protocol overhead. In the reverse direction, `c10-comp` needed 162 seconds to copy the initial disk and memory while the client kept writing. The actual traffic hold took 713 ms. The two runs verified 9,832 writes. These synthetic workloads have compressible final images. C4 gives no admission credit for future compression and falls back to raw data when an image does not shrink enough.
+In `c09-comp`, the final 24.32 MiB of RAM took 2.73 MiB of image payload on the wire. The full transfer still included disk data, scans, verification and protocol overhead. In the reverse direction, `c10-comp` needed 162 seconds to copy the initial disk and memory while the client kept writing. The actual traffic hold took 713 ms. The two runs verified 9,832 writes. These synthetic workloads have compressible final images. cMotion gives no admission credit for future compression and falls back to raw data when an image does not shrink enough.
 
 The first 500 Mbit/s reverse control, `p18-base`, completed with a 717 ms client gap. The first two compressed return attempts, `p22-comp` and `p23-comp`, both stopped before hold. The forecasts rose from 289 to 307 ms and 282 to 304 ms during readiness. Compression runs after stop, so neither attempt sent a compressed image.
 
@@ -189,7 +189,7 @@ At 10 Gbit/s, compression cut the memory payload to about 2.7 MiB from 9 MiB. Ne
 
 ## When the limits prevented cutover
 
-On the unshaped link, `p27-strict` ended with just 12 ms of estimated payload time, below the strict 35 ms target. Scans and verification brought the measured transfer to 73 ms. With the 25% margin, 50 ms drain reserve and 400 ms fixed reserve, the estimated total was **542 ms**. C4 declined the move under the strict 500 ms ceiling. The largest client gap was 482 ms during pre-copy. A declined migration can still slow down a running application.
+On the unshaped link, `p27-strict` ended with just 12 ms of estimated payload time, below the strict 35 ms target. Scans and verification brought the measured transfer to 73 ms. With the 25% margin, 50 ms drain reserve and 400 ms fixed reserve, the estimated total was **542 ms**. cMotion declined the move under the strict 500 ms ceiling. The largest client gap was 482 ms during pre-copy. A declined migration can still slow down a running application.
 
 At 100 Mbit/s, `p28-slow` copied the 1,508 MiB baseline in 128 seconds. After 14 live rounds including the baseline, the last pass still had 18.4 MiB of memory and 6.9 MiB of disk changes. The estimate was **2,120 ms** for the remaining transfer and **3,842 ms** for the whole interruption. The memory dirty rate stayed below the trigger for sustained saturation. The controller applied no write delay and never held traffic. All 3,646 writes verified, with a maximum gap of 160 ms.
 

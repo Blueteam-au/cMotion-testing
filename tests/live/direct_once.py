@@ -39,7 +39,7 @@ def accept_once(cfg, ticket):
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         os.dup2(conn.fileno(), 0)
         os.dup2(conn.fileno(), 1)
-        os.execvp("c4-migrate", ["c4-migrate", "worker"])
+        os.execvp("cmotion", ["cmotion", "worker"])
 
 
 if __name__ == "__main__":

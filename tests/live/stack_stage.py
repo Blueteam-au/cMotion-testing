@@ -29,7 +29,7 @@ def guarded():
 def wait_for_guard(job_id, project, owner, phase="staged"):
     deadline = time.monotonic() + 135
     while time.monotonic() < deadline:
-        state = json.loads(subprocess.check_output(["c4-migrate", "status"], timeout=5))
+        state = json.loads(subprocess.check_output(["cmotion", "status"], timeout=5))
         if state.get("active"):
             require(state["active"]["id"] == job_id, "unexpected replacement transaction")
             time.sleep(.05)
@@ -69,12 +69,12 @@ def interrupt_phase(project, phase):
     if paced:
         phase = "preparing"
     require(guarded() and phase in BEFORE_COMMIT + AFTER_COMMIT, "requires guard and known phase")
-    status = json.loads(subprocess.check_output(["c4-migrate", "status"]))
+    status = json.loads(subprocess.check_output(["cmotion", "status"]))
     require(not status.get("active"), "another transaction in progress")
     owner = status["owners"][project]
     target = "a" if owner["node"] == "b" else "b"
     job = None
-    with subprocess.Popen(["c4-migrate", "move", project, target], text=True,
+    with subprocess.Popen(["cmotion", "move", project, target], text=True,
                           stderr=subprocess.PIPE, stdout=subprocess.DEVNULL) as move:
         for line in move.stderr:
             # An in-flight hook can inherit stderr and emit diagnostics after
@@ -114,7 +114,7 @@ def check_decision(status, node, project="pocket", rollback=False):
 def lose_activation(project):
     check_lab("a", project)
     auto = guarded()
-    status = json.loads(subprocess.check_output(["c4-migrate", "status"]))
+    status = json.loads(subprocess.check_output(["cmotion", "status"]))
     require(not status.get("active"), "another transaction in progress")
     target = "a" if status["owners"][project]["node"] == "b" else "b"
     marker = Path("/run/c4-lab-drop-activate")
@@ -124,7 +124,7 @@ def lose_activation(project):
     try:
         if auto:
             marker.write_text("observe-" + project)
-        move = subprocess.run(["c4-migrate", "move", project, target], stdout=subprocess.DEVNULL)
+        move = subprocess.run(["cmotion", "move", project, target], stdout=subprocess.DEVNULL)
         require(move.returncode != 0 and not marker.exists(), "activation fault did not fire")
         if auto:
             proof = json.loads(witness.read_text())
@@ -141,7 +141,7 @@ def lose_activation(project):
 def observe_writes(project, target, rollback):
     cfg = json.loads(Path("/etc/c4-migrate/config.json").read_text())
     address = cfg["nodes"]["a"]["address"]
-    pending = json.loads(subprocess.check_output(["c4-migrate", "status"]))
+    pending = json.loads(subprocess.check_output(["cmotion", "status"]))
     check_decision(pending, target, project, rollback)
     # Require real acknowledged operations on the chosen owner before replaying
     # activation. A stale source checkpoint would lose these operations.
@@ -170,11 +170,11 @@ def control(project, drop, delay_ms=0):
     auto = guarded()
     require(0 <= delay_ms <= 10000 and not (auto and delay_ms),
             "delayed recovery requires manual recovery")
-    status = json.loads(subprocess.check_output(["c4-migrate", "status"]))
+    status = json.loads(subprocess.check_output(["cmotion", "status"]))
     require(not status.get("active"), "another transaction in progress")
     target = "a" if status["owners"][project]["node"] == "b" else "b"
     witnessed = False
-    with subprocess.Popen(["c4-migrate", "move", project, target], text=True,
+    with subprocess.Popen(["cmotion", "move", project, target], text=True,
                           stderr=subprocess.PIPE, stdout=subprocess.DEVNULL) as move:
         for line in move.stderr:
             if witnessed or not line.startswith("{"):
@@ -211,7 +211,7 @@ def control(project, drop, delay_ms=0):
                 while marker.exists() and time.monotonic() < deadline:
                     time.sleep(.05)
                 require(not marker.exists(), "guard did not attempt source activation")
-                pending = json.loads(subprocess.check_output(["c4-migrate", "status"]))["active"]
+                pending = json.loads(subprocess.check_output(["cmotion", "status"]))["active"]
                 require(pending["id"] == job_id and pending.get("guardPhase") == "staged", "missing guard rollback")
                 return confirm_writes(project, status["owners"][project]["node"], rollback=True)
             finally:
@@ -231,7 +231,7 @@ def control(project, drop, delay_ms=0):
 
 def recover_interrupted(marker=None):
     for _ in range(30):
-        result = subprocess.run(["c4-migrate", "recover"], capture_output=True, text=True)
+        result = subprocess.run(["cmotion", "recover"], capture_output=True, text=True)
         if marker and not marker.exists():
             require(result.returncode != 0, "missed rollback activation fault")
             print(result.stderr, end="", file=sys.stderr)

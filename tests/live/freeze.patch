@@ -46,7 +46,7 @@
 --- /dev/null
 +++ b/freezelab_linux.go
 @@ -0,0 +1,418 @@
-+// Disposable C4 migration experiment. Linux amd64, one synthetic writer.
++// Disposable cMotion migration experiment. Linux amd64, one synthetic writer.
 +package main
 +
 +import (
@@ -169,7 +169,7 @@
 +	if syscall.Fstat(fd, &mount) != nil || syscall.Stat(n.data, &base) != nil || syscall.Stat(n.device(), &dev) != nil ||
 +		syscall.Fstatfs(fd, &fs) != nil || fs.Type != 0xef53 || mount.Dev == base.Dev || uint64(mount.Dev) != m.Device ||
 +		dev.Mode&syscall.S_IFMT != syscall.S_IFBLK || uint64(dev.Rdev) != m.Device {
-+		return errors.New("expected the pinned C4 ext4 device")
++		return errors.New("expected the pinned cMotion ext4 device")
 +	}
 +	if op == 0 {
 +		return nil

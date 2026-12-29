@@ -39,16 +39,20 @@ let
   }).config;
   a = config "a";
   b = config "b";
-  cli = a.services.c4-migrate.package;
+  cli = a.services.cmotion.package;
 in
 assert a.virtualisation.docker.daemon.settings.experimental;
 assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore.options ? BinaryName;
 assert a.virtualisation.docker.daemon.settings.runtimes.c4-restore-0.options.CriuImagePath == "/run/c4-migrate/slot-0/fin";
 assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore-4.options.CriuWorkPath == "/run/c4-migrate/slot-4/work";
 assert builtins.elem "dm-era" a.boot.kernelModules;
-assert builtins.any (k: pkgs.lib.hasPrefix ''restrict,from="10.42.0.11",command="'' k) b.users.users.root.openssh.authorizedKeys.keys;
-pkgs.runCommand "check-c4-migrate-pair" {} ''
-  ${cli}/bin/c4-migrate --config ${a.services.c4-migrate.configFile} validate
-  ${cli}/bin/c4-migrate --config ${b.services.c4-migrate.configFile} validate
+assert a.services.c4-migrate.configFile == a.services.cmotion.configFile;
+assert cli.meta.mainProgram == "cmotion";
+assert builtins.any (k: pkgs.lib.hasPrefix ''restrict,from="10.42.0.11",command="${b.services.cmotion.package}/bin/cmotion worker" '' k) b.users.users.root.openssh.authorizedKeys.keys;
+pkgs.runCommand "check-cmotion-pair" {} ''
+  test ${cli}/bin/cmotion -ef ${cli}/bin/c4-migrate
+  test ${cli}/bin/cmotion -ef ${cli}/bin/cMotion
+  ${cli}/bin/cmotion --config ${a.services.cmotion.configFile} validate
+  ${cli}/bin/cmotion --config ${b.services.cmotion.configFile} validate
   touch "$out"
 ''

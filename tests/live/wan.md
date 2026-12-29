@@ -19,9 +19,9 @@ python3 wan_proxy.py demo
 A keeps the regular hold gate and routes the remote backend over HTTP/2 to B's lab proxy. A loopback-only warm-up frontend can request just /_warm, which B answers locally without contacting the application. This removes a fresh intercontinental TCP handshake from the first request. The tunnel still adds a request round trip after activation. No request retries are configured. On A run
 
 ```sh
-c4-migrate bootstrap demo a
-c4-migrate health demo
-c4-migrate check demo b
+cmotion bootstrap demo a
+cmotion health demo
+cmotion check demo b
 curl -fsS -o /dev/null -w '%{http_code} %{time_total}\n' http://127.0.0.1:18080/_warm
 ```
 
@@ -59,7 +59,7 @@ For a second 2 GiB test with the same release scheduling, use `--bulkqueue` and 
 
 To keep direct TCP fixed while changing when the source exits, use the [frozen-source procedure](freeze.md).
 
-Use the [paired test results](../../docs/transport-validation.md) as a reference. This is an isolated lab experiment with synthetic data and a patched binary. The normal C4 build still uses SSH. Neither the patch nor the worker protocol supplies transport encryption. Keep WireGuard enabled, pin both peer keys and use a single /32 per peer on wg0. Never expose the worker port to a public or shared network.
+Use the [paired test results](../../docs/transport-validation.md) as a reference. This is an isolated lab experiment with synthetic data and a patched binary. The normal cMotion build still uses SSH. Neither the patch nor the worker protocol supplies transport encryption. Keep WireGuard enabled, pin both peer keys and use a single /32 per peer on wg0. Never expose the worker port to a public or shared network.
 
 1. In a disposable copy of the sources on **both** hosts, run `patch -p1 < tests/live/direct.patch` before building. Keep the restricted SSH worker usable for control and recovery. Use the 32 MiB SSH module on B and install all the lab Python, Lua and proxy files as in the [guest instructions](README.md).
 2. On B permit TCP 19090 and the proxy ports 18080 through 18097 only from A via wg0. Keep the EC2 security groups restricted to the operator and the peer WireGuard endpoint. The two hosts need sufficient room for the applications, snapshots and live images. The measured guests each used 32 GiB of RAM, a 64 GiB root disk and a 24 GiB staging limit.
@@ -79,7 +79,7 @@ For each name in the table, start `python3 -B wan_proxy.py "$name"` in /root/lab
 ```sh
 name=demo
 label=l1
-ssh -F lab.conf a "c4-migrate bootstrap $name a && c4-migrate health $name && c4-migrate check $name b"
+ssh -F lab.conf a "cmotion bootstrap $name a && cmotion health $name && cmotion check $name b"
 python3 -B tests/live/transport.py lab.conf "$name" "$label" --rate 20
 ```
 

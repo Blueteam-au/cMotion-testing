@@ -1,6 +1,6 @@
 { lib, config, pkgs, ... }:
 let
-  cfg = config.services.c4-migrate;
+  cfg = config.services.cmotion;
   sourceRestriction = lib.optionalString (cfg.workerSourceAddress != null) ''from="${cfg.workerSourceAddress}",'';
   pagingCRIU = pkgs.callPackage ./criu.nix {};
   restoreRuntime = slot: pkgs.writeShellScript "c4-runc" ''
@@ -30,9 +30,8 @@ let
     name = "c4-restore-${toString i}";
     value = runtime "-${toString i}";
   }) cfg.composeSlots);
-in {
-  options.services.c4-migrate = {
-    enable = lib.mkEnableOption "C4-Migrate CLI and restricted SSH worker";
+  options = {
+    enable = lib.mkEnableOption "cMotion CLI and restricted SSH worker";
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { inherit (cfg) lazyRestore volumeTracking; };
@@ -68,10 +67,15 @@ in {
       description = "Optional source IPv4 restriction for the forced-command key.";
     };
   };
+in {
+  imports = map (name:
+    lib.mkAliasOptionModule [ "services" "c4-migrate" name ] [ "services" "cmotion" name ]
+  ) (builtins.attrNames options);
+  options.services.cmotion = options;
   config = lib.mkIf cfg.enable {
     assertions = [
       { assertion = pkgs.stdenv.hostPlatform.system == "x86_64-linux";
-        message = "C4-Migrate currently supports x86_64-linux."; }
+        message = "cMotion currently supports x86_64-linux."; }
     ];
     boot.kernelModules = [ "loop" ] ++ lib.optional (cfg.volumeTracking != "full") "dm-era";
     fileSystems."/run/c4-migrate" = {
@@ -91,6 +95,6 @@ in {
     environment.etc."c4-migrate/config.json".source = cfg.configFile;
     systemd.tmpfiles.rules = [ "d /var/lib/c4-migrate 0700 root root -" ];
     users.users.root.openssh.authorizedKeys.keys = lib.optional (cfg.workerPublicKey != null)
-      ''restrict,${sourceRestriction}command="${cfg.package}/bin/c4-migrate worker" ${cfg.workerPublicKey}'';
+      ''restrict,${sourceRestriction}command="${cfg.package}/bin/cmotion worker" ${cfg.workerPublicKey}'';
   };
 }

@@ -10,7 +10,7 @@ from check import snapshot
 
 
 def status():
-    return json.loads(subprocess.check_output(["c4-migrate", "status"]))
+    return json.loads(subprocess.check_output(["cmotion", "status"]))
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
     source = status()["owners"][name]["node"]
     target = "a" if source == "b" else "b"
     before = snapshot(host, cfg["workloads"][name]["port"] + 10000)
-    with subprocess.Popen(["c4-migrate", "move", name, target],
+    with subprocess.Popen(["cmotion", "move", name, target],
                           stderr=subprocess.PIPE, text=True) as move:
         for line in move.stderr:
             print(line, end="", flush=True)
@@ -41,10 +41,10 @@ def main():
     active = status()["active"]
     if active["phase"] != phase or active["id"] != event["id"]:
         sys.exit("interruption did not occur at the requested phase")
-    if subprocess.run(["c4-migrate", "check", name, source if phase == "cleaning" else target]).returncode == 0:
+    if subprocess.run(["cmotion", "check", name, source if phase == "cleaning" else target]).returncode == 0:
         sys.exit("admission check passed while recovery pending")
     print(json.dumps({"job": active["id"], "source": source, "before": before}))
-    print("The job is interrupted. Run c4-migrate recover on this controller.")
+    print("The job is interrupted. Run cmotion recover on this controller.")
 
 
 if __name__ == "__main__":

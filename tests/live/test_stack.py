@@ -70,7 +70,7 @@ class StackTests(unittest.TestCase):
                 self.assertEqual(env, original | ({} if project == "pocket" else
                                                   {"RAM_MIB": "1024", "PAYLOAD_MIB": "256"}))
                 self.assertEqual(spec["mem_limit"], "640m" if project == "pocket" else "2048m")
-                sizes.extend(compact["x-c4-migrate"][worker]["sizeMiB"].values())
+                sizes.extend(compact["x-cmotion"][worker]["sizeMiB"].values())
             self.assertEqual(sizes, [2048 if project == "pocket" else 8192] * 5)
 
     def test_constrained_link_fixture_preserves_churn_with_a_smaller_baseline(self):
@@ -120,7 +120,7 @@ class StackTests(unittest.TestCase):
             json.dumps({"active": {"id": "move"}}), json.dumps(state)
         ]) as read:
             stack_stage.wait_for_guard("move", "pocket", owner)
-            self.assertTrue(all(c.args == (["c4-migrate", "status"],) for c in read.call_args_list))
+            self.assertTrue(all(c.args == (["cmotion", "status"],) for c in read.call_args_list))
         for change in ({"guardPhase": "reverting"}, {"phase": "committed"}, {"id": "stale"}):
             with patch("stack_stage.subprocess.check_output", return_value=json.dumps({**state, "last": receipt | change})):
                 with self.assertRaises(RuntimeError):

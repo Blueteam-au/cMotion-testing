@@ -278,7 +278,7 @@ def drive(args):
 
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
-    status = call("a", "c4-migrate", "status")
+    status = call("a", "cmotion", "status")
     require(not status.get("active"), "recover interrupted job first")
     source = status["owners"][args.project]["node"]
     target = "b" if source == "a" else "a"
@@ -331,7 +331,7 @@ def drive(args):
                 failed = args.rollback
             else:
                 with (output / "events.jsonl").open("w") as err, (output / "result.json").open("w") as out:
-                    move = ["c4-migrate"]
+                    move = ["cmotion"]
                     if args.disk_verification:
                         move += ["--disk-verification", args.disk_verification]
                     if args.delta_ms:
@@ -342,7 +342,7 @@ def drive(args):
         finally:
             client.stdin.close()
             client.wait(timeout=30)
-    current = call("a", "c4-migrate", "status")
+    current = call("a", "cmotion", "status")
     (output / "status.json").write_text(json.dumps(current))
     if fault_error or current.get("active") or failed != args.rollback or client.returncode:
         print((output / "events.jsonl").read_text()[-2400:], file=sys.stderr)

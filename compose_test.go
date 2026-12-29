@@ -39,6 +39,19 @@ func testProject(model string) (Config, error) {
 	return cfg, cfg.validate()
 }
 
+func TestComposeSettingsRename(t *testing.T) {
+	legacy, err := testProject(projectModel)
+	must(t, err)
+	current, err := testProject(strings.Replace(projectModel, "x-c4-migrate", "x-cmotion", 1))
+	must(t, err)
+	if legacy.fingerprint("shop") != current.fingerprint("shop") {
+		t.Fatal("renaming the extension changed the managed project's identity")
+	}
+	if _, err := testProject(strings.Replace(projectModel, `"x-c4-migrate":`, `"x-cmotion":{},"x-c4-migrate":`, 1)); err == nil {
+		t.Fatal("accepted conflicting Compose extensions")
+	}
+}
+
 func TestComposeAdmission(t *testing.T) {
 	cfg, err := testProject(projectModel)
 	must(t, err)

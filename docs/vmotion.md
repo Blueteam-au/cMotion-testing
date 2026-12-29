@@ -1,4 +1,4 @@
-# What C4 can borrow from vMotion
+# What cMotion can borrow from vMotion
 
 The implementation now includes [stop telemetry and forecasts](design.md#predicting-the-final-delta), [optional preparation, pacing and controller recovery](operations.md#migration-tuning), and a [combined qualification procedure](../tests/live/compose.md#combined-migration-policy). The pause breakdown below describes the earlier baseline. The [two-hour EC2 validation](ec2-validation.md) measures the new controls and documents where they refused to proceed.
 
@@ -12,11 +12,11 @@ Even eliminating final memory transfer altogether would save little in a typical
 
 [VMware's walkthrough](https://blogs.vmware.com/cloud-foundation/2019/07/09/the-vmotion-process-under-the-hood/) describes preparing the receiver, copying memory while tracking writes, repeating dirty pages, then pausing execution for the residual state and switching hosts. The example uses a sub-500 ms final memory copy criterion. When dirtying outpaces transmission, Stun During Page Send briefly slows guest execution to let copying catch up.
 
-C4 already does iterative copying and [budgets](../convergence.go) for disk, memory, slow services and overhead. Keep the separate drain check. A VM memory-copy threshold cannot predict Docker exit, filesystem synchronization, application readiness or ingress activation.
+cMotion already does iterative copying and [budgets](../convergence.go) for disk, memory, slow services and overhead. Keep the separate drain check. A VM memory-copy threshold cannot predict Docker exit, filesystem synchronization, application readiness or ingress activation.
 
-The [subsecond EC2 trials](subsecond-validation.md) apply this idea to the complete handoff. C4 prefers 500 ms from the hold request through activation acknowledgement and rejects projected totals above 999 ms. The client measures request latency and gaps between completions across every live pass and the handoff. These clocks can disagree when a request was already waiting at ingress.
+The [subsecond EC2 trials](subsecond-validation.md) apply this idea to the complete handoff. cMotion prefers 500 ms from the hold request through activation acknowledgement and rejects projected totals above 999 ms. The client measures request latency and gaps between completions across every live pass and the handoff. These clocks can disagree when a request was already waiting at ingress.
 
-[vSphere 7 reduced tracing disruption and compacted the final memory bitmap](https://nielshagoort.com/2020/03/18/vmotion-enhancements-in-vsphere-7/). The transferable idea is reducing work proportional to total memory during the pause. C4 uses CRIU and Linux page tracking. It cannot directly schedule a guest vCPU or substitute a VMware bitmap for CRIU images. C4 already [mounts verified disks while receiving final memory](../node.go) and can restore on demand from complete local images.
+[vSphere 7 reduced tracing disruption and compacted the final memory bitmap](https://nielshagoort.com/2020/03/18/vmotion-enhancements-in-vsphere-7/). The transferable idea is reducing work proportional to total memory during the pause. cMotion uses CRIU and Linux page tracking. It cannot directly schedule a guest vCPU or substitute a VMware bitmap for CRIU images. cMotion already [mounts verified disks while receiving final memory](../node.go) and can restore on demand from complete local images.
 
 ## Design choices and tests
 

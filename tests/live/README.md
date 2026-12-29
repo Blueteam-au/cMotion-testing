@@ -17,8 +17,8 @@ The operator needs Python 3.11+, SSH and two host aliases `a` and `b` in `lab.co
 
 ```nix
 {
-  services.c4-migrate.workerPublicKey = "ssh-ed25519 REPLACE_WITH_PUBLIC_KEY";
-  services.c4-migrate.workerSourceAddress = "10.42.0.11";
+  services.cmotion.workerPublicKey = "ssh-ed25519 REPLACE_WITH_PUBLIC_KEY";
+  services.cmotion.workerSourceAddress = "10.42.0.11";
 }
 ```
 
@@ -37,7 +37,7 @@ install -d -m 700 /root/lab
 cp tests/live/*.py tests/live/*.cfg tests/live/*.lua /root/lab/
 install -o root -g root -m 700 tests/live/handoff.py /root/lab/handoff.py
 docker pull "$(jq -r '.workloads.demo.image' /etc/c4-migrate/config.json)"
-c4-migrate validate
+cmotion validate
 criu check
 criu check --feature mem_dirty_track
 ```
@@ -57,9 +57,9 @@ From `/root/lab` on A, start the proxy. It starts closed. Bootstrap creates a ne
 ```sh
 cd /root/lab
 python3 proxy.py
-c4-migrate bootstrap demo a
-c4-migrate health demo
-c4-migrate check demo b
+cmotion bootstrap demo a
+cmotion health demo
+cmotion check demo b
 ```
 
 The lab proxy treats `GET /op/<number>` as a write for the single-container fixtures. It also paces POSTs, including the Compose writer. Reads such as `/ping` and `/verify` bypass the write delay. All requests still wait during a hold.
@@ -73,7 +73,7 @@ python3 -B tests/live/check.py demo.json.gz 8 100 --ssh-config lab.conf --budget
 python3 -B tests/live/check.py demo.json.gz --budget-ms 1000
 ```
 
-Repeat with `sqlite` at 40 writes/s and `bulk` at 100 writes/s. On A stop the previous service, e.g. `c4-migrate stop demo SIGINT`, and bootstrap each new service before running its series. On the workstation use a new output file per run.
+Repeat with `sqlite` at 40 writes/s and `bulk` at 100 writes/s. On A stop the previous service, e.g. `cmotion stop demo SIGINT`, and bootstrap each new service before running its series. On the workstation use a new output file per run.
 
 ```sh
 python3 -B tests/live/check.py sqlite.json.gz 8 40 --ssh-config lab.conf --workload sqlite --budget-ms 1000
@@ -95,11 +95,11 @@ If a client received an error, use `audit.py --acknowledged-only` to diagnose da
 
 ## Negative tests
 
-Use only the disposable lab with the named service active. Read `c4-migrate status` after each failure. Do not start another migration until recovery has finished.
+Use only the disposable lab with the named service active. Read `cmotion status` after each failure. Do not start another migration until recovery has finished.
 
 - To exercise nonconvergence, use `python3 -B tests/live/check.py stalled.json.gz 1 100 --ssh-config lab.conf --target-delta-ms 1 --expect-refusal`. The 1 ms target may be reachable on different hardware. The verifier accepts convergence limits, measured application pressure or an enforced readiness forecast above budget. All require a rollback before the gate closes. Check the receipt to distinguish causes.
-- On A, create `/run/c4-lab-drop-hold` or `/run/c4-lab-drop-activate` immediately before one move. The hook applies the action, removes the marker and drops its acknowledgement. Expect rollback for a failed hold and committed ownership for an ambiguous activation. Use `c4-migrate recover` for pending work.
-- On A, `python3 interrupt.py restoring` kills only the controller it started, checks the pending job and leaves it for `c4-migrate recover`. Other phases include `preparing`, `stopped`, `staged` and `cleaning`. Compare the printed snapshot with `/verify` through the proxy after recovery, with no concurrent requests. The `staged` test requires `--stage-stopped` and must roll back. The `cleaning` phase must preserve target ownership.
+- On A, create `/run/c4-lab-drop-hold` or `/run/c4-lab-drop-activate` immediately before one move. The hook applies the action, removes the marker and drops its acknowledgement. Expect rollback for a failed hold and committed ownership for an ambiguous activation. Use `cmotion recover` for pending work.
+- On A, `python3 interrupt.py restoring` kills only the controller it started, checks the pending job and leaves it for `cmotion recover`. Other phases include `preparing`, `stopped`, `staged` and `cleaning`. Compare the printed snapshot with `/verify` through the proxy after recovery, with no concurrent requests. The `staged` test requires `--stage-stopped` and must roll back. The `cleaning` phase must preserve target ownership.
 - A reboot destroys RAM and staged images. For a deliberate reboot drill preserve the journal and original disk, try `recover` first, then follow the [explicit cold recovery procedure](../../docs/operations.md#incident-recovery). Check all durable records again. Do not replace the volume.
 
 ## Observe the stopped receiver

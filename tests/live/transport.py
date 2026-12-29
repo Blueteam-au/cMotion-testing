@@ -130,10 +130,10 @@ def run(config, folder, name, label, rate, cutover=None, abort=None, *, reuse=Fa
             or cfg["hook"] != "/root/lab/handoff.py" or "ledger2" not in cfg["workloads"]):
         raise ValueError("expected the transport lab")
     check_link(cfg, json.loads(call("b", "cat /etc/c4-migrate/config.json")), call)
-    if cutover and any(call(n, "c4-migrate lab-cutover-version").strip()
+    if cutover and any(call(n, "cmotion lab-cutover-version").strip()
                        != b"frozen-source-v1" for n in "ab"):
         raise ValueError("both guests need the frozen-source lab build")
-    before = json.loads(call("a", "c4-migrate status"))
+    before = json.loads(call("a", "cmotion status"))
     if before.get("active") or before["owners"][name]["node"] != "a":
         raise ValueError("expected an idle controller and a workload on A")
     if abort:
@@ -171,7 +171,7 @@ def run(config, folder, name, label, rate, cutover=None, abort=None, *, reuse=Fa
         print(name, mode, "setup", round(setup, 3), "s", flush=True)
         command = (f"cd /root/lab && test ! -e {label}.json.gz || exit 2; "
                    f"{env}python3 -B check.py {label}.json.gz 1 {rate} --workload {name} >{label}.log 2>&1; "
-                   f"echo $?; c4-migrate status >{label}-status.json")
+                   f"echo $?; cmotion status >{label}-status.json")
         result = call("a", command).strip()
         elapsed = time.monotonic() - start
         for suffix in (".log", "-status.json", ".json.gz"):
@@ -191,7 +191,7 @@ def run(config, folder, name, label, rate, cutover=None, abort=None, *, reuse=Fa
                 raise ValueError("receiver was not discarded after injection")
             summary.update(check_rollback(data, before, status, name, log, cutover, original, resumed,
                                           reuse=reuse, history=history))
-            health = json.loads(call("a", f"c4-migrate health {name}"))
+            health = json.loads(call("a", f"cmotion health {name}"))
             if not health["healthy"] or health["owner"] != "a":
                 raise ValueError("source health check failed after rollback")
         elif data["moves"]:

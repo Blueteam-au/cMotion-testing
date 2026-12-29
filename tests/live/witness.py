@@ -26,7 +26,7 @@ def control(name):
     cfg = lab()
     if cfg["node"] != "a":
         raise RuntimeError("expected lab controller")
-    state = read_json("c4-migrate", "status")
+    state = read_json("cmotion", "status")
     if state.get("active") or state.get("stopped", {}).get(name):
         raise RuntimeError("choose a running lab workload with no active migration")
     target = "a" if state["owners"][name]["node"] == "b" else "b"
@@ -35,7 +35,7 @@ def control(name):
     before = snapshot(address, port)
     # Pause only this test's controller between its staged receipt and its
     # second fence check. It remains solely responsible for signalling Docker.
-    with subprocess.Popen(["c4-migrate", "move", name, target], text=True,
+    with subprocess.Popen(["cmotion", "move", name, target], text=True,
                           stderr=subprocess.PIPE, stdout=subprocess.DEVNULL) as process:
         witnessed = False
         for line in process.stderr:
@@ -52,8 +52,8 @@ def control(name):
             finally:
                 process.send_signal(signal.SIGCONT)
         if process.wait() != 0 or not witnessed:
-            raise RuntimeError("stopped migration not observed, check c4-migrate status")
-    end = read_json("c4-migrate", "status")
+            raise RuntimeError("stopped migration not observed, check cmotion status")
+    end = read_json("cmotion", "status")
     if end.get("active") or end["owners"][name]["node"] != target or end["last"]["phase"] != "committed":
         raise RuntimeError("unexpected durable outcome")
     if before != snapshot(address, port):

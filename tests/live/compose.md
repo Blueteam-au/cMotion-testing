@@ -8,7 +8,7 @@ For `pocket`, the usual lab settings suffice. For `atlas`, match the [large qual
 
 ```nix
 { lib, ... }: {
-  services.c4-migrate.stagingMiB = lib.mkForce 155648;
+  services.cmotion.stagingMiB = lib.mkForce 155648;
 }
 ```
 
@@ -17,7 +17,7 @@ On the workstation, use a clean checkout with Docker Compose v2, Go and Python 3
 ```sh
 make build
 python3 -B tests/live/stack_config.py atlas > atlas.json
-./c4-migrate compose atlas.json > atlas-workload.json
+./cmotion compose atlas.json > atlas-workload.json
 for node in a b; do
   python3 -B tests/live/stack_config.py "$node" 10.42.0.11 10.42.0.12 > "$node.json"
 done
@@ -29,7 +29,7 @@ Copy each host's JSON into its guest tree as `tests/live/config.json`. Rebuild a
 
 ```sh
 docker pull "$(jq -r .workloads.pocket.compose.services.api.image /etc/c4-migrate/config.json)"
-c4-migrate validate
+cmotion validate
 criu check
 criu check --feature mem_dirty_track
 ```
@@ -41,11 +41,11 @@ On A, start the lab ingress and bootstrap the small project.
 ```sh
 cd /root/lab
 python3 proxy.py
-c4-migrate bootstrap pocket a
-c4-migrate health pocket
+cmotion bootstrap pocket a
+cmotion health pocket
 ```
 
-To check early admission, run `docker exec --detach c4m-app-pocket.api sleep 15` on A and immediately run `c4-migrate check pocket b`. It should refuse the extra process before a transaction starts. Once the temporary process exits, repeat the check and expect success. The worker repeats the process check immediately before holding traffic.
+To check early admission, run `docker exec --detach c4m-app-pocket.api sleep 15` on A and immediately run `cmotion check pocket b`. It should refuse the extra process before a transaction starts. Once the temporary process exits, repeat the check and expect success. The worker repeats the process check immediately before holding traffic.
 
 From the repository root on the workstation run the success, recovery and refusal checks in order. Each requires a new private output directory. The ignored `.local/` directory keeps raw receipts and process identifiers out of commits. Use `--config path` if your SSH aliases are outside `lab.conf`.
 
@@ -62,7 +62,7 @@ The interruption test deliberately kills its own controller after observing all 
 
 The last test combines controller interruption with loss of the rollback activation acknowledgement. The hook has reopened the source. The checker requires the `reverting` decision, three or more new client writes to that owner, successful recovery and the original process and storage state plus every new operation. With local paging enabled this exercises recovery while the source may still be faulting in pages.
 
-On A bootstrap the large project with `c4-migrate bootstrap atlas a`. The initial allocation touches 64 GiB of anonymous RAM and writes 80 GiB of random files. Allow several minutes. Run the following from the workstation. Use `atlas2` throughout if testing the second deployment.
+On A bootstrap the large project with `cmotion bootstrap atlas a`. The initial allocation touches 64 GiB of anonymous RAM and writes 80 GiB of random files. Allow several minutes. Run the following from the workstation. Use `atlas2` throughout if testing the second deployment.
 
 ```sh
 python3 -B tests/live/stack_check.py atlas --output .local/full-ab
@@ -78,7 +78,7 @@ For adjacent runs without intervening writes, `--previous` replays the earlier t
 
 ## Higher write rate
 
-Add `--churn` to both node rendering commands at setup and allow TCP 8083 and 18083 **only within the pair**. Stop the other large project first. On A run `c4-migrate bootstrap churn a`. This project allocates another 512 MiB for each worker's mutable ring alongside its 16 GiB random payload. It uses 1 GiB of random file data on each of five 8 GiB managed disks. Each operation overwrites 2 MiB per worker and appends 64 KiB per mount. The client, controller and independent verifier are otherwise the same.
+Add `--churn` to both node rendering commands at setup and allow TCP 8083 and 18083 **only within the pair**. Stop the other large project first. On A run `cmotion bootstrap churn a`. This project allocates another 512 MiB for each worker's mutable ring alongside its 16 GiB random payload. It uses 1 GiB of random file data on each of five 8 GiB managed disks. Each operation overwrites 2 MiB per worker and appends 64 KiB per mount. The client, controller and independent verifier are otherwise the same.
 
 ```sh
 python3 -B tests/live/stack_check.py churn --output .local/churn-ab
@@ -100,11 +100,11 @@ python3 -B tests/live/stack_check.py huge --previous .local/prepared-ab --output
 
 This lab-only helper requires Linux [`process_madvise`](https://man7.org/linux/man-pages/man2/process_madvise.2.html) with [`MADV_COLLAPSE`](https://man7.org/linux/man-pages/man2/madvise.2.html) support. It selects exactly one fully resident, anonymous, private, huge-page-advised region per test worker. It leaves the mutable ring and host-wide policy alone. Promotion consumes memory bandwidth and may block or fail under pressure. Use the helper only with automatic preparation disabled.
 
-The `--expect-capacity` negative test requires a workload that exhausts staging headroom during the first incremental pre-dump. It verifies that the baseline was the only completed RAM transfer, that C4 kept traffic on the source and that the data survived. A move that converges successfully fails this negative test.
+The `--expect-capacity` negative test requires a workload that exhausts staging headroom during the first incremental pre-dump. It verifies that the baseline was the only completed RAM transfer, that cMotion kept traffic on the source and that the data survived. A move that converges successfully fails this negative test.
 
 To size this case on a separate test deployment, choose a staging capacity between the baseline plus one final reserve and that same amount plus the first incremental RAM layer. For example, a 67,650 MiB baseline, 74,496 MiB reserve and 2,050 MiB first delta suggest roughly 143,000 MiB of staging. Allow for other staging users, tracking metadata and measurement variance. Keep physical RAM unchanged. Run `python3 -B tests/live/stack_check.py churn --output .local/churn-capacity --expect-capacity` and inspect the refusal receipt. Restore ample capacity before qualifying successful moves.
 
-After collecting receipts, stop each active project on A with `c4-migrate stop PROJECT SIGINT` and destroy the disposable resources.
+After collecting receipts, stop each active project on A with `cmotion stop PROJECT SIGINT` and destroy the disposable resources.
 
 ## Combined migration policy
 
@@ -120,7 +120,7 @@ done
 ```
 
 For a pair of 32 GiB guests, add `--compact` to both render commands and set
-`services.c4-migrate.stagingMiB = lib.mkForce 24576;` in each guest's `key.nix`.
+`services.cmotion.stagingMiB = lib.mkForce 24576;` in each guest's `key.nix`.
 Use at least 128 GiB of storage per host for a long series. Each large worker has a
 1 GiB stable region, a 2 GiB memory limit and 256 MiB of payload per 8 GiB disk.
 The high-write projects keep their 512 MiB rings, 2 MiB updates and 64 KiB records.

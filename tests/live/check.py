@@ -188,7 +188,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
         return snapshot(host, port)
 
     def status():
-        return json.loads(subprocess.check_output([*controller, "c4-migrate", "status"]))
+        return json.loads(subprocess.check_output([*controller, "cmotion", "status"]))
 
     before = status()
     source = before["owners"][workload]["node"]
@@ -202,7 +202,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
         try:
             for i in range(count):
                 target = "b" if d["route"][-1] == "a" else "a"
-                result = subprocess.check_output([*controller, "c4-migrate", *options, "move", workload, target])
+                result = subprocess.check_output([*controller, "cmotion", *options, "move", workload, target])
                 job = json.loads(result)["last"]
                 d["moves"].append(job)
                 d["route"].append(target)
