@@ -68,7 +68,7 @@ for NODE in a b; do
     --pace-lease-ms 30000 > "$base-stack.json"
   jq -s '.[0].workloads as $single | .[1] | .workloads = ($single + (.workloads | {pocket,churn,huge}))' \
     "$base-single.json" "$base-stack.json" > "$base.json"
-  ./cmotion --config "$base.json" validate
+  ./bin/cmotion --config "$base.json" validate
 done
 ```
 
@@ -88,7 +88,7 @@ The progressive policy allowed 16 passes including the baseline and up to 1,200 
 | `compressed-200` | Maintenance profile plus `--compress-final-memory` |
 | `compressed` | The same 300 ms target and 475 ms fixed reserve as `limited`, plus `--compress-final-memory` |
 
-The build labels are the first ten hex characters of SHA-256 over `go.mod` followed by the root Go files in filename order, including tests. Both hosts built the same package from the same Go inputs. Each upgrade took place between transactions. The workloads kept their owners, processes and ledgers.
+At the time of these trials all Go files lived in the repository root. The build labels are the first ten hex characters of SHA-256 over `go.mod` followed by those Go files in filename order, including tests. Both hosts built the same package from the same Go inputs. Each upgrade took place between transactions. The workloads kept their owners, processes and ledgers.
 
 | Build | What changed during the qualification |
 | --- | --- |

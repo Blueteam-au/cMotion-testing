@@ -73,7 +73,7 @@ def main():
     parser.add_argument("node", choices=("a", "b", *PORTS))
     parser.add_argument("a", nargs="?")
     parser.add_argument("b", nargs="?")
-    parser.add_argument("--binary", default="./cmotion")
+    parser.add_argument("--binary", default="./bin/cmotion")
     parser.add_argument("--compact", action="store_true", help="use 1 GiB stable regions for 32 GiB hosts and larger pocket ledgers")
     parser.add_argument("--second-large", action="store_true", help="add a fresh full-size project on port 8082")
     parser.add_argument("--churn", action="store_true", help="add a 66 GiB high-write project on port 8083")

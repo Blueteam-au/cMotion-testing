@@ -1,5 +1,5 @@
---- a/controller.go
-+++ b/controller.go
+--- a/internal/migration/controller.go
++++ b/internal/migration/controller.go
 @@ -636,6 +636,11 @@
  	return c.finish("committed")
  }
@@ -32,8 +32,8 @@
  	switch j.Phase {
  	case "unholding":
  		// Activation may have succeeded already. Probe liveness without
---- a/freezelab_linux.go
-+++ b/freezelab_linux.go
+--- a/internal/migration/freezelab_linux.go
++++ b/internal/migration/freezelab_linux.go
 @@ -338,7 +338,24 @@
  	}
  	fmt.Fprintln(os.Stderr, "lab frozen after destination health check", j.ID)

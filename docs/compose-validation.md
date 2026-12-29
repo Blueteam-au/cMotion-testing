@@ -54,7 +54,7 @@ Across these five optimized moves, the external client received **17,213 acknowl
 
 The stream runs finished about 21 seconds earlier on average. Their gap was about 26 ms shorter in one direction and 26 ms longer in the other. With only one observation per direction and mode, there is no evidence here for a consistent cutover gain from disabling the second read.
 
-For a separate receiver-only comparison, `go test -run '^$' -bench '^BenchmarkDiskStream$' -benchtime=6x -count=5 -benchmem` replays the same 32 MiB wire data against a warm local file. On an Apple M1 Pro the median over five batches was 50.84 ms per receive with readback (8.00 ms inside the reread) and 40.72 ms with stream. This isolates the local cost of the option. It excludes network, CRIU and the stopped path.
+For a separate receiver-only comparison, `go test ./internal/migration -run '^$' -bench '^BenchmarkDiskStream$' -benchtime=6x -count=5 -benchmem` replays the same 32 MiB wire data against a warm local file. On an Apple M1 Pro the median over five batches was 50.84 ms per receive with readback (8.00 ms inside the reread) and 40.72 ms with stream. This isolates the local cost of the option. It excludes network, CRIU and the stopped path.
 
 The first optimized move began with the full source audit. Subsequent runs reused the immediately preceding verified destination as their source reference. The offline report also matched the complete snapshot and generation across every consecutive pair within each deployment. The first live delta in the table includes the baseline. The estimate accounts for the slowest service. Full transfer time, including disk scans and synchronization, is separately accounted for in the [admission decision](design.md#convergence).
 

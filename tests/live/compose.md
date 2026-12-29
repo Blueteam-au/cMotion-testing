@@ -17,7 +17,7 @@ On the workstation, use a clean checkout with Docker Compose v2, Go and Python 3
 ```sh
 make build
 python3 -B tests/live/stack_config.py atlas > atlas.json
-./cmotion compose atlas.json > atlas-workload.json
+./bin/cmotion compose atlas.json > atlas-workload.json
 for node in a b; do
   python3 -B tests/live/stack_config.py "$node" 10.42.0.11 10.42.0.12 > "$node.json"
 done

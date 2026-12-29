@@ -12,7 +12,7 @@ Use two hosts with at least 4 vCPUs, 16 GiB RAM and 24 GiB encrypted storage. Ke
 
 The operator needs Python 3.11+, SSH and two host aliases `a` and `b` in `lab.conf`, each with a verified host key and administrative login. The test script runs the writer on B and controls A from the workstation. Neither guest needs an unrestricted login to the other.
 
-1. Use fresh guests with a working `/etc/nixos/configuration.nix`, including hardware, storage and network configuration. In a clean directory such as `/etc/c4-lab-system` on each guest, copy that file and its local imports, plus the repository's `*.go`, `go.mod`, `flake.lock`, `nix/` and `tests/live/`. Copy `tests/live/guest.nix` to `flake.nix` there. Keep private keys outside the directory and Nix store. The [host module](host.nix) enables both optional acceleration paths.
+1. Use fresh guests with a working `/etc/nixos/configuration.nix`, including hardware, storage and network configuration. In a clean directory such as `/etc/c4-lab-system` on each guest, copy that file and its local imports, plus the repository's `main.go`, `go.mod`, `internal/`, `flake.lock`, `nix/` and `tests/live/`. Copy `tests/live/guest.nix` to `flake.nix` there. Keep private keys outside the directory and Nix store. The [host module](host.nix) enables both optional acceleration paths.
 2. Generate a dedicated worker key on A. Install its **public** key on B using the module's `workerPublicKey` option and limit `workerSourceAddress` to A's private address. For this lab `key.nix` on A is an empty module `{}`. On B it has the following form.
 
 ```nix

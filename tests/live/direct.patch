@@ -1,5 +1,5 @@
---- a/rpc.go
-+++ b/rpc.go
+--- a/internal/migration/rpc.go
++++ b/internal/migration/rpc.go
 @@ -6,6 +6,7 @@
  	"errors"
  	"fmt"

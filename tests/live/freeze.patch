@@ -1,5 +1,5 @@
---- a/controller.go
-+++ b/controller.go
+--- a/internal/migration/controller.go
++++ b/internal/migration/controller.go
 @@ -553,6 +553,9 @@
  			return err
  		}
@@ -10,8 +10,8 @@
  		return c.commit(e)
  	}
  	if err = j.measure("restore", func() error {
---- a/docker.go
-+++ b/docker.go
+--- a/internal/migration/docker.go
++++ b/internal/migration/docker.go
 @@ -152,7 +152,7 @@
  			// an ordinary runtime, fail instead of booting a fresh writer.
  			args = append(args, "--runtime", n.runtime(), "--entrypoint", restoreOnly)
@@ -21,8 +21,8 @@
  			args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
  		}
  		mounts, err := n.mountArgs()
---- a/exit.go
-+++ b/exit.go
+--- a/internal/migration/exit.go
++++ b/internal/migration/exit.go
 @@ -12,12 +12,13 @@
  // Offsets from the start of this worker's final checkpoint. A pidfd
  // notification measures process teardown independently of Docker cleanup.
@@ -44,10 +44,10 @@
  
  // A wait reply is only a hint. With not-running an exit before subscription
 --- /dev/null
-+++ b/freezelab_linux.go
++++ b/internal/migration/freezelab_linux.go
 @@ -0,0 +1,418 @@
 +// Disposable cMotion migration experiment. Linux amd64, one synthetic writer.
-+package main
++package migration
 +
 +import (
 +	"context"
@@ -464,8 +464,8 @@
 +	}
 +	return nil
 +}
---- a/main.go
-+++ b/main.go
+--- a/internal/migration/cli.go
++++ b/internal/migration/cli.go
 @@ -192,6 +192,11 @@
  	case "preparing", "holding", "unholding", "stopping", "stopped", "restoring", "staged":
  		recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -478,19 +478,19 @@
  		c.setup(recovery, path)
  		if rollback := c.recover(); rollback != nil {
  			return fmt.Errorf("%w; automatic rollback blocked: %v; run recover", err, rollback)
-@@ -416,6 +421,10 @@
- 	return json.NewEncoder(out).Encode(c.state)
- }
- func main() {
-+	if len(os.Args) == 2 && os.Args[1] == "lab-cutover-version" {
-+		fmt.Println("frozen-source-v1")
-+		return
+@@ -224,6 +229,10 @@
+ 
+ // Run handles one cMotion command and writes its result to out.
+ func Run(args []string, out io.Writer) error {
++	if len(args) == 1 && args[0] == "lab-cutover-version" {
++		_, err := fmt.Fprintln(out, "frozen-source-v1")
++		return err
 +	}
- 	if err := cli(os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
- 		_ = json.NewEncoder(os.Stderr).Encode(map[string]string{"error": err.Error()})
- 		os.Exit(1)
---- a/node.go
-+++ b/node.go
+ 	f := flag.NewFlagSet("cmotion", flag.ContinueOnError)
+ 	path := f.String("config", "/etc/c4-migrate/config.json", "configuration file")
+ 	profile := f.String("profile", "", "cutover preset for move or check (ultra-low-latency, balanced, availability, maintenance)")
+--- a/internal/migration/node.go
++++ b/internal/migration/node.go
 @@ -14,6 +14,8 @@
  )
  

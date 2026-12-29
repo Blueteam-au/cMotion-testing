@@ -8,7 +8,7 @@ buildGoModule {
   version = "0.1.0";
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.fileFilter (file: file.hasExt "go" || file.name == "go.mod") ../.;
+    fileset = lib.fileset.unions [ ../go.mod ../main.go ../internal ];
   };
   vendorHash = null;
   nativeBuildInputs = [ makeWrapper ];

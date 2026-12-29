@@ -29,11 +29,11 @@ Small differences varied across runs. The large page image and single-block upda
 Run on Linux with a local temporary directory. Use the same filesystem, CPU allocation and Go toolchain for both builds. Set `TMPDIR` to a suitable tmpfs to isolate the transfer code from storage latency.
 
 ```sh
-go test -run '^$' -bench '^Benchmark(ChangedBlocks|SendImages|ImagePipe|Relay|WorkerPipes|DiskStream|DiskDelta)$' -benchmem -benchtime=400ms -count=5
+go test ./internal/migration -run '^$' -bench '^Benchmark(ChangedBlocks|SendImages|ImagePipe|Relay|WorkerPipes|DiskStream|DiskDelta)$' -benchmem -benchtime=400ms -count=5
 ```
 
 For disk size and allocation sensitivity, these benchmarks cover dense and sparse files, idle passes and different counts of tracked blocks. The largest sparse fixture has 64 GiB of logical capacity. Use a filesystem that supports sparse files.
 
 ```sh
-go test -run '^$' -bench '^Benchmark(DenseDiskScan|FullDiskFinal|IdleTrackedPass|TrackedFinal)$' -benchmem -count=5
+go test ./internal/migration -run '^$' -bench '^Benchmark(DenseDiskScan|FullDiskFinal|IdleTrackedPass|TrackedFinal)$' -benchmem -count=5
 ```
