@@ -2,21 +2,22 @@
 
 The flake provides `packages.x86_64-linux.default`, `packages.x86_64-linux.paging-criu` and `nixosModules.default`. Use this module for deployment. The [disposable lab](../tests/live/README.md) adds test workloads and opens guest ports.
 
-## Existing installations
+## Configure the flake
 
-The flake and module moved from `Blueteam-au/cMotion` to `Blueteam-au/cMotion-testing`. Keep your existing input name and change its URL. For an input named `cmotion`, use the following declaration in your host flake.
+Add [cMotion-testing](https://github.com/Blueteam-au/cMotion-testing) to your host flake. The machine evaluating the flake needs Git access to this repository and the private [cMotion source](https://github.com/Blueteam-au/cMotion).
 
 ```nix
 inputs.cmotion.url = "git+https://github.com/Blueteam-au/cMotion-testing.git?ref=main";
+inputs.nixpkgs.follows = "cmotion/nixpkgs";
 ```
 
-Update that input with `nix flake update cmotion` and review the host lock file. Keep the same lock on both peers. The module still exposes `services.cmotion` and the `services.c4-migrate` aliases. Keep the existing controller journal, keys, volumes, runtime names and config paths. Finish active transactions on their original binaries before upgrading.
+This example uses the same nixpkgs revision as cMotion. Run `nix flake lock` in the host flake directory. Review the pinned revisions and use the same lock file on both hosts.
 
 ## Configure the pair
 
 Read the [operator guide](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md) before enabling the module.
 
-1. Pin [cMotion-testing](https://github.com/Blueteam-au/cMotion-testing) at a reviewed revision. The flake locks the private [cMotion source](https://github.com/Blueteam-au/cMotion) separately. The machine evaluating the flake needs authenticated Git access to both repositories. Use the repository's locked nixpkgs for both machines, for example by making the host's `nixpkgs` input follow `cmotion/nixpkgs`. Keep the host's hardware configuration, SSH service and network policy in the host flake.
+1. Define each host’s hardware configuration, SSH service and network policy in the host flake.
 2. On the controller generate a dedicated Ed25519 key at `/var/lib/c4-migrate/ssh/worker`. Restrict the directory to 0700 and private file to 0600. Obtain B's verified Ed25519 host public key through the provisioning system. The example's `controllerPublicKey` is A's dedicated **public** key and `workerHostKey` is B's SSH host **public** key. Never put the private key in the flake.
 3. Import the module and the example below for each node. Substitute the correct addresses and key files. The example workload is synthetic and intended for qualification. Provide a real handoff executable on A at the configured absolute path.
 
@@ -47,7 +48,7 @@ docker pull python@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947
 cmotion validate
 ```
 
-For bootstrap and subsequent moves follow [the operator procedure](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#install).
+Once both hosts pass validation, [start the demo](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#start-the-demo) on the controller.
 
 ## Compose projects
 

@@ -30,7 +30,7 @@ The [GitHub Actions workflow](.github/workflows/check.yml) runs the Python tests
 
 ## NixOS and guest setup
 
-For an existing host flake, change the cMotion input URL to `git+https://github.com/Blueteam-au/cMotion-testing.git?ref=main`. See [installation and upgrades](docs/nixos.md) and the [pair example](examples/pair.nix). The flake exposes the CLI, the optional paging CRIU build and `nixosModules.default`.
+Follow the [NixOS installation guide](docs/nixos.md) and [pair example](examples/pair.nix) to deploy cMotion on two hosts.
 
 On an x86-64 Linux builder with flakes enabled, check the pinned inputs or override the CLI with a local checkout. Nix uses `--override-input` independently of the Make variable. Use a Git input to exclude untracked local files.
 
