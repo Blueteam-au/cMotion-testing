@@ -48,8 +48,11 @@ assert b.virtualisation.docker.daemon.settings.runtimes.c4-restore-4.options.Cri
 assert builtins.elem "dm-era" a.boot.kernelModules;
 assert a.services.c4-migrate.configFile == a.services.cmotion.configFile;
 assert cli.meta.mainProgram == "cmotion";
+assert cli.meta.license.spdxId == "Apache-2.0";
 assert builtins.any (k: pkgs.lib.hasPrefix ''restrict,from="10.42.0.11",command="${b.services.cmotion.package}/bin/cmotion worker" '' k) b.users.users.root.openssh.authorizedKeys.keys;
 pkgs.runCommand "check-cmotion-pair" {} ''
+  cmp ${../LICENSE} ${cli}/share/doc/cmotion/LICENSE
+  cmp ${../NOTICE} ${cli}/share/doc/cmotion/NOTICE
   test ${cli}/bin/cmotion -ef ${cli}/bin/c4-migrate
   test ${cli}/bin/cmotion -ef ${cli}/bin/cMotion
   ${cli}/bin/cmotion --config ${a.services.cmotion.configFile} validate

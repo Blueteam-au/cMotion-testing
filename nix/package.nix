@@ -8,7 +8,7 @@ buildGoModule {
   version = "0.1.0";
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [ ../go.mod ../main.go ../internal ];
+    fileset = lib.fileset.unions [ ../go.mod ../main.go ../internal ../LICENSE ../NOTICE ];
   };
   vendorHash = null;
   nativeBuildInputs = [ makeWrapper ];
@@ -20,6 +20,10 @@ buildGoModule {
       --prefix PATH : ${lib.makeBinPath [ docker openssh util-linux e2fsprogs runc checkpoint systemd coreutils lvm2 thin-provisioning-tools ]}
     ln -s cmotion "$out/bin/cMotion"
     ln -s cmotion "$out/bin/c4-migrate"
+    install -Dm444 -t "$out/share/doc/cmotion" LICENSE NOTICE
   '';
-  meta.mainProgram = "cmotion";
+  meta = {
+    mainProgram = "cmotion";
+    license = lib.licenses.asl20;
+  };
 }
