@@ -21,7 +21,16 @@ if payload.stat().st_size != payload_mib * 2**20:
     raise RuntimeError("invalid payload size")
 # Dirty pages for the initial file count against the same cgroup as the
 # resident working set. Finish writeback before allocating that working set.
-memory = os.urandom(int(sys.argv[1]) * 2**20)
+size = int(sys.argv[1]) * 2**20
+if sys.argv[4:] == ["huge"]:
+    import mmap
+
+    memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    memory.madvise(mmap.MADV_HUGEPAGE)
+    for offset in range(0, size, 2**20):
+        memory[offset:offset + 2**20] = os.urandom(2**20)
+else:
+    memory = os.urandom(size)
 ring = bytearray(8 * 2**20)
 ledger = (data / "ledger").open("a+b", buffering=0)
 sequence = ledger.tell() // 4096

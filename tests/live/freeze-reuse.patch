@@ -1,0 +1,62 @@
+--- a/controller.go
++++ b/controller.go
+@@ -636,6 +636,11 @@
+ 	return c.finish("committed")
+ }
+ func (c *controller) recover() error {
++	return c.recoverUsing(nil)
++}
++
++// Only the lab fault after a verified restore has an idle, synchronized channel.
++func (c *controller) recoverUsing(e endpoints) error {
+ 	j := c.state.Active
+ 	if j == nil {
+ 		return nil
+@@ -649,11 +654,14 @@
+ 	if err := c.unpace(); err != nil {
+ 		return err
+ 	}
+-	e, err := c.connect(*j)
+-	if err != nil {
+-		return err
+-	}
+-	defer e.close()
++	var err error
++	if e == nil {
++		e, err = c.connect(*j)
++		if err != nil {
++			return err
++		}
++		defer e.close()
++	}
+ 	switch j.Phase {
+ 	case "unholding":
+ 		// Activation may have succeeded already. Probe liveness without
+--- a/freezelab_linux.go
++++ b/freezelab_linux.go
+@@ -338,7 +338,24 @@
+ 	}
+ 	fmt.Fprintln(os.Stderr, "lab frozen after destination health check", j.ID)
+ 	if os.Getenv("C4_LAB_ABORT") == "1" {
+-		return errors.New("lab injected rollback after target probe")
++		fault := errors.New("lab injected rollback after target probe")
++		if os.Getenv("C4_LAB_REUSE") != "1" || os.Getenv("C4_LAB_DIRECT") != "1" {
++			return fault
++		}
++		// Re-read the durable decision under the controller lock, exactly as
++		// on reconnect. Only reuse after a clean reply, never on an RPC error.
++		if err := c.load(); err != nil {
++			return errors.Join(fault, err)
++		}
++		saved := c.state.Active
++		if saved == nil || saved.ID != j.ID || saved.Name != j.Name || saved.Phase != "restoring" || saved.From != j.From || saved.To != j.To || c.state.Owners[j.Name] != j.From {
++			return errors.Join(fault, errors.New("lab owner or phase changed"))
++		}
++		if err := c.recoverUsing(e); err != nil {
++			return errors.Join(fault, err)
++		}
++		fmt.Fprintln(os.Stderr, "lab rollback on existing workers", saved.ID)
++		return fmt.Errorf("%w; rolled back to %s", fault, j.From.Node)
+ 	}
+ 	return nil
+ }

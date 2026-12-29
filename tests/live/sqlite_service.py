@@ -7,8 +7,27 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 boot = os.urandom(16).hex()
-memory = os.urandom(int(sys.argv[1]) * 2**20)
-ring = bytearray(8 * 2**20)
+port = int(sys.argv[2]) if len(sys.argv) > 2 else 8081
+layout = sys.argv[3] if len(sys.argv) > 3 else "default"
+entropy = layout in ("entropy", "entropy-huge")
+split = layout == "split" or entropy
+if layout == "isolated" or split:
+    import mmap
+
+    # Keep the stable payload separate from short-lived allocator mappings.
+    # It remains resident and checkpointable, and is hashed on both sides.
+    size = int(sys.argv[1]) * 2**20
+    memory = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    memory.madvise(mmap.MADV_HUGEPAGE if layout == "entropy-huge" else mmap.MADV_NOHUGEPAGE)
+    for offset in range(0, size, 2**20):
+        memory[offset:offset + 2**20] = os.urandom(2**20)
+else:
+    memory = os.urandom(int(sys.argv[1]) * 2**20)
+if split:
+    ring = mmap.mmap(-1, 8 * 2**20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    ring.madvise(mmap.MADV_NOHUGEPAGE)
+else:
+    ring = bytearray(8 * 2**20)
 payload = Path("/data/payload")
 if not payload.exists():
     payload.write_bytes(os.urandom(64 * 2**20))
@@ -16,6 +35,8 @@ db = sqlite3.connect("/data/records.sqlite", isolation_level=None)
 if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
     raise RuntimeError("expected rollback journal")
 db.execute("PRAGMA synchronous=FULL")
+if split:
+    db.execute("PRAGMA cache_size=-256")
 db.execute("CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY, data BLOB NOT NULL)")
 sequence = db.execute("SELECT count(*) FROM entries").fetchone()[0]
 state = hashlib.sha256(boot.encode()).digest()
@@ -41,11 +62,13 @@ class Handler(BaseHTTPRequestHandler):
         global state, sequence
         if self.path.startswith("/op/"):
             digest = hashlib.sha256(state + self.path.encode()).digest()
-            db.execute("INSERT INTO entries VALUES (?, ?)", (sequence + 1, digest * 128))
+            # Deterministic high-entropy writes allow independent replay.
+            block = hashlib.shake_256(digest).digest(65536) if entropy else digest * 2048
+            db.execute("INSERT INTO entries VALUES (?, ?)", (sequence + 1, block[:4096]))
             sequence += 1
             state = digest
             offset = (sequence % 128) * 65536
-            ring[offset:offset + 65536] = state * 2048
+            ring[offset:offset + 65536] = block
         status = [boot, str(sequence), state.hex(), str(sequence * 4096)]
         if self.path == "/verify":
             status.extend(hashlib.sha256(b).hexdigest() for b in (
@@ -63,4 +86,4 @@ class Handler(BaseHTTPRequestHandler):
 
 
 HTTPServer.request_queue_size = 512
-HTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+HTTPServer(("0.0.0.0", port), Handler).serve_forever()

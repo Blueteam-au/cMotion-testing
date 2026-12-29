@@ -1,0 +1,6 @@
+path,run,method,tested_fix,transport,start,recovery,writes,pings,write_errors,ping_errors,stop_ms,dump_ms,fs_offset_ms,hold_ms,write_gap_ms,ping_gap_ms,latency_ms,connection
+SYD-SYD,demo,freeze,False,ssh,2026-12-29T07:40:39.844903411Z,manual,743,721,89,1,91,52,91,63418,,,,reconnect
+SYD-SYD,ledger2,freeze,True,ssh,2026-12-29T07:46:01.010308598Z,automatic,809,765,0,0,95,48,95,941,948.866,920.158,905.883,reconnect
+SYD-SYD,ledger5,overlap,True,ssh,2026-12-29T07:52:46.475579899Z,automatic,711,672,0,0,49,49,48,816,829.234,828.966,786.754,reconnect
+SYD-FRA,ledger5,overlap,True,direct,2026-12-29T08:17:34.030969489Z,automatic,309,204,0,0,55,55,45,4703,4724.282,4691.24,4682.879,reconnect
+SYD-FRA,ledger5,overlap,True,direct,2026-12-29T08:22:16.968777357Z,automatic,233,202,0,0,54,52,54,1228,1227.887,1248.162,1197.144,reuse

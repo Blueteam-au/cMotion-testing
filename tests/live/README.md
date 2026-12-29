@@ -2,6 +2,10 @@
 
 Run this only on disposable, compatible x86-64 NixOS guests. The test controls Docker, mounts private ext4 files and can deliberately interrupt a migration. The HAProxy instance on A is a test fixture. It accepts unauthenticated synthetic writes from the lab network. A production traffic adapter must meet the [handoff contract](../../docs/operations.md#handoff-contract).
 
+For a one-way, intercontinental test with a source-local client, follow the [WAN procedure](wan.md).
+
+The [frozen-source experiment](freeze.md) compares three cutover sequences and injects a failure after the receiver passes its health check. It requires a separate lab build.
+
 ## Prepare the lab
 
 Use two hosts with at least 4 vCPUs, 16 GiB RAM and 24 GiB encrypted storage. Keep both hosts in the same zone for comparison to the [recorded results](../../docs/validation.md). Use private IPv4 addresses. Allow SSH from the operator and A to B. The NixOS lab module opens TCP 8080–8085 and 18080–18085 locally. Restrict these ports to the pair using an external firewall and allow only the ports needed by the chosen projects. Never expose this lab to the internet.

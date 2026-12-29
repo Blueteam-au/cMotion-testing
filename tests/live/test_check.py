@@ -8,9 +8,10 @@ from unittest.mock import patch
 from budget import add_policy, migration
 from check import audit, verify
 from report import foreground
+from transport import check_move, check_rollback
 
 
-def trace(ledger=None, start=0, boot="first", operations=(0, 1)):
+def trace(ledger=None, start=0, boot="first", operations=(0, 1), entropy=False):
     if ledger is None:
         ledger = hashlib.sha256()
     state = hashlib.sha256(boot.encode()).digest()
@@ -26,20 +27,82 @@ def trace(ledger=None, start=0, boot="first", operations=(0, 1)):
         seq = start + i + 1
         path = f"/op/{operations[i]}"
         state = hashlib.sha256(state + path.encode()).digest()
-        ledger.update(state * 128)
+        ledger.update(hashlib.shake_256(state).digest(4096) if entropy else state * 128)
         offset = (seq % 128) * 65536
-        ring[offset:offset + 65536] = state * 2048
+        ring[offset:offset + 65536] = hashlib.shake_256(state).digest(65536) if entropy else state * 2048
         body = [backend, boot, seq, state.hex(), seq * 4096]
         rows.append([path, i * .5, i * .5 + .05, *body])
         rows.append(["/ping", i * .5 + .06, i * .5 + .10, *body])
     move = {"phase": "committed", "from": {"node": "a"}, "to": {"node": "b"},
             "policy": {"targetDeltaMs": 50, "maxPauseMs": 1000},
             "rounds": [{"decision": "cutover", "deltaMs": 15, "estimatedPauseMs": 700}]}
-    return {"rows": rows, "workload": "demo", "route": ["a", "b"], "moves": [move],
+    return {"rows": rows, "workload": "entropy1" if entropy else "demo", "route": ["a", "b"], "moves": [move],
             "initial": initial, "final": snap(seq)}
 
 
 class TestVerifier(unittest.TestCase):
+    def test_injected_failure_requires_same_writer_and_complete_ledger(self):
+        data = dict(trace(), failure="controller exited 1", client="a", moves=[], route=["a"])
+        for row in data["rows"]:
+            row[3] = "a"
+        before = dict(last=dict(id="boot"), owners={"demo": dict(node="a", generation="boot")})
+        stop = dict(lab=dict(PID=30, StoppedMs=20, GroupMs=21, FilesystemMs=38),
+                    dumpMs=20, dockerMs=0, unmountMs=0)
+        job = {"id": "move", "workload": "demo", "phase": "rolled-back", "sourceStop": {"demo": stop},
+               "from": before["owners"]["demo"], "to": {"node": "b"},
+               "policy": {"profile": "balanced", "maxPauseMs": 999, "preferredPauseMs": 500},
+               "durationMs": {"holdToActivate": 920}, "downtime": {"outcome": "within-limit"}}
+        after = dict(before, last=job)
+        log = ('lab pinned move pid=30 dump=20\n"phase":"restoring"\n'
+               'lab frozen after destination health check move\nlab resumed move pid=30\n'
+               '"phase":"reverting"\nlab injected rollback after target probe; rolled back to a')
+        source = "container 30 original"
+
+        def validate(result=after, resumed=source, events=log):
+            return check_rollback(data, before, result, "demo", events, "freeze", source, resumed)
+
+        self.assertEqual(validate()["worstTotalMs"], 920)
+        with self.assertRaises(ValueError):
+            verify(data)
+        with self.assertRaises(ValueError):
+            validate(resumed="container 31 replacement")
+        with self.assertRaises(ValueError):
+            validate(result=dict(after, active=job))
+        with self.assertRaises(ValueError):
+            validate(events=log + '\n"phase":"committing"')
+        with self.assertRaisesRegex(ValueError, "recovery connection"):
+            validate(events=log + "\nlab rollback on existing workers move\n")
+        with self.assertRaisesRegex(ValueError, "changed source"):
+            check_rollback(data, before, after, "demo", log, "freeze", source, source, history=[data])
+        reuse = log + "\nlab rollback on existing workers move\n"
+        result = check_rollback(data, before, after, "demo", reuse, "freeze", source, source, reuse=True)
+        self.assertTrue(result["reusedWorkers"])
+        data["final"][-1] = "incorrect ledger"
+        with self.assertRaisesRegex(ValueError, "ledger"):
+            validate()
+
+    def test_paired_move_matches_final_receipt(self):
+        d = dict(trace(), client="a")
+        move, = d["moves"]
+        status = {"last": move, "owners": {"demo": move["to"]}}
+        self.assertTrue(check_move(d, status, "demo")["fullLedgerVerified"])
+        for change in ({"active": move}, {"last": {}}, {"owners": {"demo": move["from"]}}):
+            with self.assertRaisesRegex(ValueError, "controller state"):
+                check_move(d, status | change, "demo")
+        with self.assertRaisesRegex(ValueError, "client"):
+            check_move(d | {"client": "b"}, status, "demo")
+
+    def test_high_entropy_writes_replay_both_regions(self):
+        d = trace(entropy=True)
+        self.assertTrue(verify(d)["fullLedgerVerified"])
+        d["workload"] = "entropy2"
+        self.assertEqual(audit([d])["records"], 2)
+        for index, expected in ((5, "RAM ring"), (7, "ledger content")):
+            wrong = list(d["final"])
+            wrong[index] = trace()["final"][index]
+            with self.assertRaisesRegex(ValueError, expected):
+                verify({**d, "final": wrong})
+
     def test_large_test_service_seeds_disk_before_reserving_ram(self):
         # Exercise the actual container entry point with a small payload and
         # no listener. The memory cgroup also accounts for dirty file pages.

@@ -1,5 +1,6 @@
 """Drive consecutive moves, recording client timings and checking ledger continuity."""
 from budget import check_admission, pressure_refusal, readiness_refusal, timing_fields
+from wan_fixtures import ENTROPY, WAN_NAMES
 
 import argparse
 import gzip
@@ -29,7 +30,6 @@ def snapshot(host, port=18080):
 def verify(d):
     if "failure" in d:
         raise ValueError(f"migration did not finish: {d['failure']}")
-    rows = d["rows"]
     if len(d["route"]) != 1 + len(d["moves"]) or (not d["moves"] and "refusal" not in d):
         raise ValueError("missing migration results")
     if "refusal" in d:
@@ -48,7 +48,13 @@ def verify(d):
                 raise ValueError("missing stopped restore acknowledgement")
             if "profile" not in move["policy"]:
                 check_admission(move)
+    return client_summary(d, d["moves"])
+
+
+def client_summary(d, jobs):
+    """Check all requests and include the holds of the verified controller jobs."""
     verify_data(d)
+    rows = d["rows"]
     writes = [r for r in rows if r[0] != "/ping"]
     summary = dict(writes=len(writes), pings=len(rows)-len(writes), errors=0,
                    fullLedgerVerified=not int(d["initial"][1]), maxLatency=max(r[2]-r[1] for r in rows))
@@ -62,7 +68,7 @@ def verify(d):
         summary[name+"MaxGap"] = max(y[2]-x[2] for x, y in itertools.pairwise(ordered))
         summary[name+"Cutovers"] = [b[1][0][2]-a[1][-1][2] for a, b in itertools.pairwise(groups)]
     summary["worstMs"] = 1000 * max(summary["writesMaxGap"], summary["pingsMaxGap"], summary["maxLatency"])
-    totals = [timing_fields(job)["hold_to_activate_ms"] for job in d["moves"]]
+    totals = [timing_fields(job)["hold_to_activate_ms"] for job in jobs]
     summary["maxHoldToActivateMs"] = max((n for n in totals if n is not None), default=None)
     summary["worstTotalMs"] = max(summary["worstMs"], summary["maxHoldToActivateMs"] or 0)
     summary["under1s"] = summary["worstTotalMs"] < 1000
@@ -109,11 +115,12 @@ def verify_data(d, ledger=None, *, acknowledged_only=False):
         state = hashlib.sha256(state + row[0].encode()).digest()
         if row[5:] != [seq, state.hex(), seq * 4096]:
             raise ValueError(f"state or file position mismatch at {seq}")
+        block = hashlib.shake_256(state).digest(65536) if d.get("workload") in ENTROPY else state * 2048
         if ledger is not None:
-            ledger.update(state * 128)
+            ledger.update(block[:4096])
         expected[seq] = state.hex()
         offset = (seq % 128) * 65536
-        ring[offset:offset + 65536] = state * 2048
+        ring[offset:offset + 65536] = block
     for row in rows:
         if row[0] == "/ping" and (expected.get(row[5]) != row[6] or row[7] != row[5]*4096):
             raise ValueError("persistent connection observed unknown process state")
@@ -154,7 +161,7 @@ def audit(traces, *, acknowledged_only=False):
                 ledger=ledger.hexdigest())
 
 
-def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal):
+def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal, client_node="b"):
     if path.exists():
         raise FileExistsError(path)
     if count < 1 or rate < 1:
@@ -163,7 +170,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
     # host needs a general login key to its peer.
     ssh = ["ssh", "-T", "-F", str(ssh_config), "-oBatchMode=yes"] if ssh_config else []
     controller = [*ssh, "a"] if ssh else []
-    client_host = [*ssh, "b"] if ssh else []
+    client_host = [*ssh, client_node] if ssh else []
     cfg = json.loads(subprocess.check_output([*controller, "cat", "/etc/c4-migrate/config.json"]))
     if cfg["hook"] != "/root/lab/handoff.py" or cfg["node"] != "a":
         raise ValueError("expected lab controller configuration")
@@ -186,7 +193,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
     before = status()
     source = before["owners"][workload]["node"]
     d = dict(rate=rate, initial=snap(), route=[source], moves=[], workload=workload,
-             client="b" if ssh else "a")
+             client=client_node if ssh else "a")
     cmd = [*client_host, "python3", "/root/lab/client.py", host, str(rate), str(port)]
     options = ["--target-delta-ms", str(target_delta_ms)] if target_delta_ms else []
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
@@ -230,8 +237,10 @@ if __name__ == "__main__":
     parser.add_argument("file", type=Path)
     parser.add_argument("moves", nargs="?", type=int)
     parser.add_argument("rate", nargs="?", type=int)
-    parser.add_argument("--workload", choices=("demo", "sqlite", "bulk"), default="demo")
+    parser.add_argument("--workload", choices=WAN_NAMES, default="demo")
     parser.add_argument("--ssh-config", type=Path, help="workstation config with a and b aliases")
+    parser.add_argument("--client-node", choices=("a", "b"), default="b",
+                        help="SSH lab host running the client (use a for a source-local WAN test)")
     parser.add_argument("--target-delta-ms", type=int)
     parser.add_argument("--budget-ms", type=int, default=1000,
                         help="fail if any request latency or completion gap reaches this limit")
@@ -246,7 +255,7 @@ if __name__ == "__main__":
         parser.error("provide a write rate")
     else:
         trace = run(args.file, args.moves, args.rate, args.workload, args.ssh_config,
-                    args.target_delta_ms, args.expect_refusal)
+                    args.target_delta_ms, args.expect_refusal, args.client_node)
     summary = verify(trace)
     print(json.dumps(summary, indent=2))
     if summary["worstTotalMs"] >= args.budget_ms:

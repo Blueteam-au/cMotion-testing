@@ -1,0 +1,591 @@
+--- a/controller.go
++++ b/controller.go
+@@ -553,6 +553,9 @@
+ 			return err
+ 		}
+ 		j.Timings["holdToReady"] = time.Since(hold).Milliseconds()
++		if err := c.labBeforeCommit(e, j); err != nil {
++			return err
++		}
+ 		return c.commit(e)
+ 	}
+ 	if err = j.measure("restore", func() error {
+--- a/docker.go
++++ b/docker.go
+@@ -152,7 +152,7 @@
+ 			// an ordinary runtime, fail instead of booting a fresh writer.
+ 			args = append(args, "--runtime", n.runtime(), "--entrypoint", restoreOnly)
+ 		}
+-		if n.member != nil || restore && n.h.StageStopped && !n.source {
++		if n.labGuest || n.member != nil || restore && n.h.StageStopped && !n.source {
+ 			args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
+ 		}
+ 		mounts, err := n.mountArgs()
+--- a/exit.go
++++ b/exit.go
+@@ -12,12 +12,13 @@
+ // Offsets from the start of this worker's final checkpoint. A pidfd
+ // notification measures process teardown independently of Docker cleanup.
+ type StopTrace struct {
+-	DumpMS      int64  `json:"dumpMs"`
+-	ExitMS      *int64 `json:"exitMs,omitempty"`
+-	DockerMS    int64  `json:"dockerMs"`
+-	UnmountMS   int64  `json:"unmountMs"`
+-	Inspections int    `json:"inspections"`
+-	Notified    bool   `json:"notified,omitempty"`
++	Lab         *labSample `json:"lab,omitempty"`
++	DumpMS      int64      `json:"dumpMs"`
++	ExitMS      *int64     `json:"exitMs,omitempty"`
++	DockerMS    int64      `json:"dockerMs"`
++	UnmountMS   int64      `json:"unmountMs"`
++	Inspections int        `json:"inspections"`
++	Notified    bool       `json:"notified,omitempty"`
+ }
+ 
+ // A wait reply is only a hint. With not-running an exit before subscription
+--- /dev/null
++++ b/freezelab_linux.go
+@@ -0,0 +1,418 @@
++// Disposable C4 migration experiment. Linux amd64, one synthetic writer.
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"syscall"
++	"time"
++)
++
++type labPinState struct {
++	Job, App, Phase string
++	PID             int
++	Device          uint64
++}
++type labSample struct {
++	Parallel                         bool
++	PID                              int
++	StoppedMs, GroupMs, FilesystemMs int64
++}
++
++func (m labPinState) group(name string) string {
++	return filepath.Join("/sys/fs/cgroup/system.slice", "docker-"+m.App+".scope", name)
++}
++func (n *node) labRecord() (*labPinState, error) {
++	if !n.labGuest || !n.source || !n.reserved {
++		return nil, nil
++	}
++	var m labPinState
++	if err := read(n.work("pin.json"), &m); err != nil {
++		if os.IsNotExist(err) && !n.labFreeze {
++			return nil, nil
++		}
++		if os.IsNotExist(err) && !n.admitted {
++			return nil, nil
++		}
++		return nil, err
++	}
++	if m.Job != n.h.ID || !containerID.MatchString(m.App) || m.PID <= 1 || m.Device == 0 {
++		return nil, errors.New("invalid lab reservation")
++	}
++	return &m, nil
++}
++func (n *node) labArm(app *instance) error {
++	if !n.labGuest || !n.source || n.h.StageStopped || n.h.SkipReadback || !n.h.CompressLiveMemory || trackingMode() != "era" || app.HostConfig.Annotations["org.criu.config"] != n.work("runc.conf") {
++		return errors.New("requires paired single-writer WAN test, dm-era, readback and CRIU annotation")
++	}
++	if err := n.singleProcess(app); err != nil {
++		return err
++	}
++	if err := n.verifyMounts(true); err != nil {
++		return err
++	}
++	var dev syscall.Stat_t
++	if err := syscall.Stat(n.device(), &dev); err != nil {
++		return err
++	}
++	m := labPinState{Job: n.h.ID, App: app.ID, PID: app.State.Pid, Device: uint64(dev.Rdev), Phase: "armed"}
++	if _, err := m.check(n, false); err != nil {
++		return err
++	}
++	if err := n.labDisk(m, 0); err != nil {
++		return err
++	}
++	if err := save(n.work("pin.json"), m); err != nil {
++		return err
++	}
++	return os.WriteFile(n.work("runc.conf"), []byte("leave-stopped\n"), 0600)
++}
++func (m labPinState) check(n *node, frozen bool) (*instance, error) {
++	app, err := n.find("app")
++	if err != nil {
++		return nil, err
++	}
++	if !app.live() || app.ID != m.App || app.State.Pid != m.PID || n.h.ID != m.Job {
++		return nil, errors.New("source identity lost")
++	}
++	if err := n.singleProcess(app); err != nil {
++		return nil, err
++	}
++	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", m.PID))
++	if err != nil || len(tasks) != 1 {
++		return nil, errors.New("lab requires single-threaded process")
++	}
++	if frozen && !m.isFrozen() {
++		return nil, errors.New("cgroup freeze not confirmed")
++	}
++	return app, nil
++}
++func (m labPinState) isFrozen() bool {
++	b, err := os.ReadFile(m.group("cgroup.events"))
++	return err == nil && strings.Contains("\n"+string(b), "\nfrozen 1\n")
++}
++func (m labPinState) stopped() bool {
++	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", m.PID))
++	return err == nil && signalStopped(string(b))
++}
++
++// ioctls from Linux fs.h. Use the descriptor we verified, never an enclosing mount.
++const (
++	freezeFS = 0xc0045877
++	thawFS   = 0xc0045878
++)
++
++func (n *node) labDisk(m labPinState, op uintptr) error {
++	if !n.labGuest || !n.source || !n.reserved || m.Device == 0 || m.Job != n.h.ID || n.mountSpec != nil || n.w.Volume == nil {
++		return errors.New("not a disposable private disk")
++	}
++	fd, err := syscall.Open(n.mountDir(), syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
++	if err != nil {
++		return err
++	}
++	defer syscall.Close(fd)
++	var fs syscall.Statfs_t
++	var mount, base, dev syscall.Stat_t
++	if syscall.Fstat(fd, &mount) != nil || syscall.Stat(n.data, &base) != nil || syscall.Stat(n.device(), &dev) != nil ||
++		syscall.Fstatfs(fd, &fs) != nil || fs.Type != 0xef53 || mount.Dev == base.Dev || uint64(mount.Dev) != m.Device ||
++		dev.Mode&syscall.S_IFMT != syscall.S_IFBLK || uint64(dev.Rdev) != m.Device {
++		return errors.New("expected the pinned C4 ext4 device")
++	}
++	if op == 0 {
++		return nil
++	}
++	if op != freezeFS && op != thawFS {
++		return errors.New("unexpected freeze operation")
++	}
++	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), op, 0)
++	if errno != 0 {
++		return fmt.Errorf("filesystem ioctl %#x: %w", op, errno)
++	}
++	return nil
++}
++
++// The lab has a single foreground writer. The drain and source probe
++// have both completed. Run the two remaining barriers concurrently and
++// join them before sending any final bytes. Do not use with background I/O.
++func (n *node) labParallel(start time.Time, app *instance, trace *StopTrace, args []string) error {
++	m, err := n.labRecord()
++	if err != nil || m == nil || m.Phase != "armed" || m.App != app.ID || m.PID != app.State.Pid {
++		return errors.New("lost armed source")
++	}
++	m.Phase = "overlapping"
++	if err = save(n.work("pin.json"), m); err != nil {
++		return err
++	}
++	type result struct {
++		dur int64
++		err error
++	}
++	done := make(chan result, 1)
++	go func(pin labPinState) {
++		e := n.labDisk(pin, freezeFS)
++		done <- result{ms(time.Since(start)), e}
++	}(*m)
++	_, err = run(90*time.Second, "runc", append(args, app.ID)...)
++	trace.DumpMS = ms(time.Since(start))
++	stopped := ms(time.Since(start))
++	if !m.stopped() {
++		err = errors.Join(err, errors.New("source not signal-stopped after parallel checkpoint"))
++	}
++	fs := <-done
++	if err = errors.Join(err, fs.err); err != nil {
++		return err
++	}
++	trace.Lab = &labSample{PID: m.PID, Parallel: true, StoppedMs: stopped, FilesystemMs: fs.dur}
++	return n.labFenceGroup(start, trace, m)
++}
++
++func (n *node) labPin(start time.Time, app *instance, trace *StopTrace) error {
++	m, err := n.labRecord()
++	if err != nil || m == nil || m.Phase != "armed" || m.App != app.ID || m.PID != app.State.Pid {
++		return errors.New("lost armed source")
++	}
++	if !m.stopped() {
++		return errors.New("source not signal-stopped after checkpoint")
++	}
++	t := &labSample{PID: m.PID, StoppedMs: ms(time.Since(start))}
++	trace.Lab = t
++	return n.labFenceGroup(start, trace, m)
++}
++func (n *node) labFenceGroup(start time.Time, trace *StopTrace, m *labPinState) error {
++	t := trace.Lab
++	if !m.stopped() {
++		return errors.New("source no longer signal-stopped")
++	}
++	if _, err := m.check(n, false); err != nil {
++		return err
++	}
++	if err := os.WriteFile(m.group("cgroup.freeze"), []byte("1"), 0600); err != nil {
++		return err
++	}
++	deadline := time.Now().Add(150 * time.Millisecond)
++	for !m.isFrozen() {
++		if time.Now().After(deadline) {
++			return errors.New("timeout waiting for cgroup.freeze")
++		}
++		time.Sleep(time.Millisecond)
++	}
++	t.GroupMs = ms(time.Since(start))
++	if !t.Parallel {
++		m.Phase = "freezing"
++		if err := save(n.work("pin.json"), m); err != nil {
++			return err
++		}
++		if err := n.labDisk(*m, freezeFS); err != nil {
++			return err
++		}
++		t.FilesystemMs = ms(time.Since(start))
++	}
++	m.Phase = "pinned"
++	if err := save(n.work("pin.json"), m); err != nil {
++		return err
++	}
++	fmt.Fprintf(os.Stderr, "lab pinned %s pid=%d dump=%d group=%d fs=%d\n", n.h.ID, m.PID, trace.DumpMS, t.GroupMs, t.FilesystemMs)
++	return n.labFenced(*m)
++}
++func (n *node) labFenced(m labPinState) error {
++	if m.Phase != "pinned" {
++		return errors.New("lab source is not pinned")
++	}
++	if _, err := m.check(n, true); err != nil {
++		return err
++	}
++	return n.labDisk(m, 0)
++}
++func (n *node) labThawDisk(m *labPinState) error {
++	if m.Phase == "armed" || m.Phase == "thawed" {
++		return nil
++	}
++	if m.Phase != "freezing" && m.Phase != "pinned" && m.Phase != "thawing" && m.Phase != "overlapping" && m.Phase != "aborting" {
++		return errors.New("unknown freeze phase")
++	}
++	preFence := m.Phase == "overlapping" || m.Phase == "aborting"
++	if _, err := m.check(n, !preFence); err != nil {
++		return err
++	}
++	m.Phase = "thawing"
++	if preFence {
++		m.Phase = "aborting"
++	}
++	if err := save(n.work("pin.json"), m); err != nil {
++		return err
++	}
++	if err := n.labDisk(*m, thawFS); err != nil && !errors.Is(err, syscall.EINVAL) {
++		return err
++	}
++	m.Phase = "thawed"
++	return save(n.work("pin.json"), m)
++}
++
++// Called only after discard of the receiver. Never reconstruct or cold-start a failed writer.
++func (n *node) labRollback(m labPinState) error {
++	if _, err := m.check(n, false); err != nil {
++		return err
++	}
++	if err := n.labThawDisk(&m); err != nil {
++		return err
++	}
++	if err := n.labUnlock(m); err != nil {
++		return err
++	}
++	if err := os.WriteFile(m.group("cgroup.freeze"), []byte("0"), 0600); err != nil {
++		return err
++	}
++	if err := containerAction(engine, m.App, "kill?signal=SIGCONT"); err != nil {
++		return err
++	}
++	if _, err := m.check(n, false); err != nil {
++		return err
++	}
++	fmt.Fprintf(os.Stderr, "lab resumed %s pid=%d\n", n.h.ID, m.PID)
++	return nil
++}
++
++// Called only on the committed cleanup path, after the target has been activated.
++func (n *node) labRetire(m labPinState) error {
++	app, err := n.find("app")
++	if err != nil {
++		return err
++	}
++	if app != nil && app.ID != m.App {
++		return errors.New("retirement identity mismatch")
++	}
++	if app == nil || app.stopped() {
++		if m.Phase != "thawed" {
++			return errors.New("source vanished before retirement")
++		}
++		return n.unmountAll()
++	}
++	if m.Phase != "thawing" && m.Phase != "thawed" {
++		if err := n.labFenced(m); err != nil {
++			return err
++		}
++	}
++	if err := n.labThawDisk(&m); err != nil {
++		return err
++	}
++	if _, err := m.check(n, true); err != nil {
++		return err
++	}
++	start := time.Now()
++	if err := containerAction(engine, m.App, "kill?signal=SIGKILL"); err != nil {
++		return err
++	}
++	for {
++		app, err = n.find("app")
++		if err != nil || app == nil || app.ID != m.App {
++			return errors.New("source changed during retirement")
++		}
++		if app.stopped() {
++			break
++		}
++		if time.Since(start) > 3*time.Second {
++			return errors.New("retirement timeout")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	if err := n.unmountAll(); err != nil {
++		return err
++	}
++	fmt.Fprintf(os.Stderr, "lab retired %s pid=%d after activation, exit and unmount %dms\n", n.h.ID, m.PID, ms(time.Since(start)))
++	return nil
++}
++func (c *controller) labBeforeCommit(e endpoints, j *Job) error {
++	if os.Getenv("C4_LAB_FREEZE") != "1" {
++		return nil
++	}
++	if j.Stops[j.Name].Lab == nil || c.cfg.Hook != "/root/lab/handoff.py" {
++		return errors.New("missing lab source receipt")
++	}
++	if _, err := e.call(j.From.Node, Request{Op: "fenced"}); err != nil {
++		return err
++	}
++	fmt.Fprintln(os.Stderr, "lab frozen after destination health check", j.ID)
++	if os.Getenv("C4_LAB_ABORT") == "1" {
++		return errors.New("lab injected rollback after target probe")
++	}
++	return nil
++}
++
++// CRIU 4.3.1 leaves its per-netns traffic lock behind with leave-stopped.
++// Only release its exact rules on the original private holder, after discard.
++func (n *node) labUnlock(m labPinState) error {
++	if !n.labGuest || !n.source || !n.reserved || n.h.ID != m.Job {
++		return errors.New("not a frozen lab source")
++	}
++	holder, err := n.find("net")
++	if err != nil || !holder.live() {
++		return errors.New("missing private network holder")
++	}
++	own, err := os.Stat("/proc/self/ns/net")
++	if err != nil {
++		return err
++	}
++	target, err := os.Stat(fmt.Sprintf("/proc/%d/ns/net", holder.State.Pid))
++	if err != nil || os.SameFile(own, target) {
++		return errors.New("expected private network")
++	}
++	fd, err := os.Open(fmt.Sprintf("/proc/%d/ns/net", m.PID))
++	if err != nil {
++		return err
++	}
++	defer fd.Close()
++	check, err := fd.Stat()
++	if err != nil || !os.SameFile(target, check) {
++		return errors.New("unexpected source network")
++	}
++	if _, err := m.check(n, false); err != nil {
++		return err
++	}
++	invoke := func(program, stdin string, args ...string) (string, error) {
++		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++		defer cancel()
++		cmd := exec.CommandContext(ctx, "nsenter", append([]string{"--net=/proc/self/fd/3", "--", program}, args...)...)
++		cmd.ExtraFiles = []*os.File{fd}
++		cmd.Stdin = strings.NewReader(stdin)
++		out, err := cmd.CombinedOutput()
++		if err != nil {
++			return "", fmt.Errorf("%s: %w: %s", program, err, out)
++		}
++		return string(out), nil
++	}
++	for _, prefix := range []string{"iptables", "ip6tables"} {
++		rules, err := invoke(prefix+"-save", "", "-t", "filter")
++		if err != nil {
++			return err
++		}
++		if !strings.Contains(rules, ":CRIU ") {
++			continue
++		}
++		expected := []string{"-A INPUT -j CRIU", "-A OUTPUT -j CRIU", "-A CRIU -m mark --mark 0xc114 -j ACCEPT", "-A CRIU -j DROP"}
++		idx := 0
++		for _, line := range strings.Split(rules, "\n") {
++			if strings.HasPrefix(line, "-A ") && strings.Contains(line, "CRIU") {
++				if idx >= len(expected) || line != expected[idx] {
++					return errors.New("unexpected CRIU lock")
++				}
++				idx++
++			}
++		}
++		if idx != len(expected) {
++			return errors.New("incomplete CRIU lock")
++		}
++		batch := "*filter\n"
++		for _, rule := range expected {
++			batch += "-D" + rule[2:] + "\n"
++		}
++		if _, err := invoke(prefix+"-restore", batch+"-X CRIU\nCOMMIT\n", "--noflush"); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+--- a/main.go
++++ b/main.go
+@@ -192,6 +192,11 @@
+ 	case "preparing", "holding", "unholding", "stopping", "stopped", "restoring", "staged":
+ 		recovery, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+ 		defer cancel()
++		if c.cfg.Hook == "/root/lab/handoff.py" && os.Getenv("C4_LAB_DIRECT") == "1" {
++			if err := os.Unsetenv("C4_LAB_DIRECT"); err != nil {
++				return err
++			}
++		}
+ 		c.setup(recovery, path)
+ 		if rollback := c.recover(); rollback != nil {
+ 			return fmt.Errorf("%w; automatic rollback blocked: %v; run recover", err, rollback)
+@@ -416,6 +421,10 @@
+ 	return json.NewEncoder(out).Encode(c.state)
+ }
+ func main() {
++	if len(os.Args) == 2 && os.Args[1] == "lab-cutover-version" {
++		fmt.Println("frozen-source-v1")
++		return
++	}
+ 	if err := cli(os.Args[1:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+ 		_ = json.NewEncoder(os.Stderr).Encode(map[string]string{"error": err.Error()})
+ 		os.Exit(1)
+--- a/node.go
++++ b/node.go
+@@ -14,6 +14,8 @@
+ )
+ 
+ type node struct {
++	labGuest            bool
++	labFreeze           bool
+ 	hugeMiB             int
+ 	pagesPrepared       bool
+ 	project             *projectPlan
+@@ -85,6 +87,9 @@
+ 		return nil, err
+ 	}
+ 	n.hugeMiB = c.Migration.HugePageMiB[n.memberKey()]
++	_, paired := c.Workloads["ledger2"]
++	n.labGuest = paired && c.Hook == "/root/lab/handoff.py" && c.Controller == "a" && c.Node == "a" && c.Migration.WANPipeline && n.member == nil && n.w.Volume != nil
++	n.labFreeze = n.labGuest && n.source && h.Target.Node == "b" && os.Getenv("C4_LAB_FREEZE") == "1"
+ 	if err := n.openSlot(dir); err != nil {
+ 		if n.lock != nil {
+ 			n.lock.Close()
+@@ -258,6 +263,11 @@
+ 			return Reply{}, errors.New("unexpected task state before cutover")
+ 		}
+ 		if n.source {
++			if n.labFreeze {
++				if err := n.labArm(app); err != nil {
++					return Reply{}, err
++				}
++			}
+ 			if n.h.StageStopped {
+ 				if err := n.singleProcess(app); err != nil {
+ 					return Reply{}, err
+@@ -554,7 +564,7 @@
+ 		args = append(args, "--parent-path", "../pre"+strconv.Itoa(round-1))
+ 	}
+ 	var wake <-chan struct{}
+-	if final {
++	if final && !n.labFreeze {
+ 		ctx, cancel := context.WithCancel(context.Background())
+ 		defer cancel()
+ 		wake = dockerExit(ctx, engine, app.ID)
+@@ -568,6 +578,9 @@
+ 			}
+ 		}()
+ 	}
++	if final && n.labFreeze && os.Getenv("C4_LAB_OVERLAP") == "1" {
++		return n.labParallel(start, app, trace, args)
++	}
+ 	if _, err = run(90*time.Second, "runc", append(args, app.ID)...); err != nil {
+ 		return err
+ 	}
+@@ -578,6 +591,9 @@
+ 		return n.capacity(false)
+ 	}
+ 	trace.DumpMS = ms(time.Since(start))
++	if n.labFreeze {
++		return n.labPin(start, app, trace)
++	}
+ 	if err = save(filepath.Join(n.slot, "frozen"), n.h.ID); err != nil {
+ 		return err
+ 	}
+@@ -592,6 +608,11 @@
+ func (n *node) fenced() error { return n.confirmFence(false) }
+ 
+ func (n *node) confirmFence(allowRetired bool) error {
++	if mark, err := n.labRecord(); err != nil {
++		return err
++	} else if mark != nil {
++		return n.labFenced(*mark)
++	}
+ 	app, err := n.find("app")
+ 	if err != nil {
+ 		return err
+@@ -616,6 +637,13 @@
+ 	case "fenced-or-retired":
+ 		return n.confirmFence(true)
+ 	case "retire":
++		if mark, err := n.labRecord(); err != nil {
++			return err
++		} else if mark != nil {
++			if err := n.labRetire(*mark); err != nil {
++				return err
++			}
++		}
+ 		if !n.reserved {
+ 			return nil
+ 		}
+@@ -639,6 +667,11 @@
+ 	return errors.New("unsupported sender operation")
+ }
+ func (n *node) resume() error {
++	if mark, err := n.labRecord(); err != nil {
++		return err
++	} else if mark != nil {
++		return n.labRollback(*mark)
++	}
+ 	app, err := n.find("app")
+ 	if err != nil {
+ 		return err

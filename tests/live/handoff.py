@@ -7,6 +7,8 @@ import socket
 import sys
 import time
 
+from wan_fixtures import WAN_NAMES
+
 
 def admin(path, command):
     with socket.socket(socket.AF_UNIX) as s:
@@ -135,7 +137,7 @@ def handle(msg, command):
 
 def main():
     msg = json.load(sys.stdin)
-    if msg["version"] != 1 or msg["workload"] not in ("demo", "sqlite", "bulk", "pocket", "atlas", "atlas2", "churn", "huge", "churn2"):
+    if msg["version"] != 1 or msg["workload"] not in (*WAN_NAMES, "pocket", "atlas", "atlas2", "churn", "huge", "churn2"):
         sys.exit("unexpected test workload")
     sock = "/run/c4-lab.sock" if msg["workload"] == "demo" else "/run/c4-lab-" + msg["workload"] + ".sock"
     if msg["event"] not in ("hold", "activate", "pace", "unpace", "observe") or msg["node"] not in ("a", "b"):

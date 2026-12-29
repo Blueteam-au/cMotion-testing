@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Inspect measured client gaps and cutover timings from 48 C4-Migrate experiments in Sydney and Frankfurt.">
+<title>C4-Migrate · Source retirement experiment</title>
+<style>
+:root{--ink:#171717;--rule:#d2d2d2;--soft:#666;--signal:#e4002b;--hold:#a9a9a9;--columns: 18% minmax(0,1fr) 9% 12% 11%;--cap:90.9091%}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;font-variant-numeric:tabular-nums}
+main{margin:0 auto;padding:26px clamp(20px,5vw,72px) 52px;max-width:1400px}
+header,footer,.controls,.title,.legend{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:12px}
+header{padding:0 0 13px;border-bottom:1px solid;font-size:15px}
+header b{font-size:18px;letter-spacing:-.025em}
+.title{align-items:flex-end;margin:28px 0 26px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(40px,5.3vw,78px);line-height:1.04;letter-spacing:-.056em;font-weight:600}
+h2{font-size:clamp(22px,2.4vw,30px);line-height:1.15;letter-spacing:-.033em;font-weight:600}
+p{max-width:78ch;color:#555;line-height:1.48}
+.title p{margin-top:11px}
+label,.caption,.legend,footer{font-size:14px;color:#535353}
+label{display:block}
+select,button{font:inherit;color:var(--ink);border:1px solid var(--ink);border-radius:0;background:white;text-align:left;cursor:pointer}
+select{padding:9px 30px 9px 10px;max-width:100%}
+button{padding:8px 16px}
+button[aria-pressed=true]{background:var(--ink);color:white}
+button + button{border-left:0}
+button:not([aria-pressed=true]):hover,select:hover{background:#f7f7f8}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--signal);outline-offset:3px;position:relative;z-index:2}
+.switch{display:flex;margin-top:6px}
+.controls{border-top:1px solid var(--rule);padding-top:20px;align-items:flex-end}
+.controls select{margin-top:6px;min-width:min(100%,365px)}
+.field{flex:1 1 350px;min-width:0}
+.legend{align-items:center;justify-content:flex-start;gap:16px;padding-bottom:10px;color:var(--ink)}
+.legend span{display:flex;align-items:center;gap:7px}
+.legend span:before{content:"";height:9px;width:23px;background:var(--ink)}
+.legend .hold:before{background:var(--hold)}
+.legend .limit:before{background:var(--signal);width:2px;height:15px}
+.chart{margin:26px 0 18px}
+.row{display:grid;grid-template-columns:var(--columns);align-items:center;border-bottom:1px solid var(--rule);min-height:80px}
+.row.columns{min-height:34px;align-items:start;color:#535353;font-size:13px}
+.row>div:nth-child(n+3){padding-left:13px}
+.row b{font-size:17px;letter-spacing:-.02em}
+.row small{display:block;color:#606060;font-size:13px;margin-top:2px}
+.row .num{font-size:clamp(17px,1.8vw,24px);font-weight:500;letter-spacing:-.04em}
+.row .over,.limit-text{color:var(--signal)}
+.axis,.track{position:relative;height:100%}
+.axis span{position:absolute;font-size:13px;white-space:nowrap}
+.axis :last-child{font-weight:bold}
+.axis:after,.track:after{content:"";position:absolute;left:var(--cap);bottom:-1px;top:20px;width:2px;background:var(--signal)}
+.track:after{top:0}
+.track{display:flex;flex-direction:column;justify-content:center;gap:5px;background:repeating-linear-gradient(to right,#ededed 0,#ededed 1px,transparent 1px,transparent 22.72727%)}
+.bar{height:12px;background:var(--ink);position:relative}
+.bar.hold{height:9px;background:var(--hold)}
+.bar i{display:block;position:absolute;top:0;bottom:0;right:0;background:var(--signal)}
+.analysis{margin:33px 0 0}
+.analysis p{margin:9px 0 0;font-size:14px}
+.tablebox{overflow:auto;margin:18px 0 14px;max-width:100%}
+table{border-collapse:collapse;width:100%;font-size:16px}
+td,th{padding:12px 16px 12px 0;border-bottom:1px solid var(--rule);text-align:left;white-space:nowrap}
+thead th{font-size:13px;font-weight:400;color:#555;border-bottom:1px solid var(--ink);vertical-align:bottom}
+td:last-child,th:last-child{padding-right:4px}
+td.em,th.em{background:#f7f7f8;padding-left:12px;font-weight:600;color:var(--ink)}
+details{border-top:1px solid var(--ink);margin-top:30px;padding:15px 0}
+summary{cursor:pointer;font-size:17px;font-weight:600;letter-spacing:-.02em}
+details p{margin:13px 0;font-size:15px}
+footer{border-top:1px solid var(--rule);margin-top:12px;padding-top:15px}
+a{color:inherit;text-underline-offset:3px}
+.mobile{display:none}
+@media(max-width:940px){
+:root{--columns:21% minmax(0,1fr) 11% 14% 13%}
+main{padding-inline:24px}
+.legend{padding-bottom:0}
+.controls{gap:15px}
+.row>div:nth-child(n+3){padding-left:7px}
+.row b{font-size:15px}
+}
+@media(max-width:730px){
+main{padding:16px}
+header{font-size:12px;gap:3px}
+header b{font-size:15px}
+.title{margin:22px 0;align-items:flex-start;gap:16px}
+.title p{font-size:14px}
+h1{font-size:clamp(31px,8.4vw,50px)}
+.controls{padding-top:12px}
+.controls select{width:100%;font-size:15px}
+.legend{font-size:13px;gap:11px}
+.legend span:before{width:16px}
+.chart{margin-top:18px}
+.row.columns{display:block;min-height:26px}
+.row.columns>div:not(.axis){display:none}
+.axis{height:26px}
+.axis:after{top:20px}
+.row:not(.columns){grid-template-columns:1.45fr .7fr 1fr 1fr;min-height:auto;row-gap:8px;padding:10px 0 12px}
+.row small{font-size:11px}
+.row b{font-size:14px}
+.track{grid-column:1/-1;grid-row:1;height:34px}
+.row .num{font-size:clamp(14px,4vw,20px)}
+.row>div:nth-child(n+3){padding-left:3px}
+.mobile{display:block;font-size:11px;font-weight:400;letter-spacing:0;color:#555}
+table{display:grid;grid-auto-flow:column;grid-template-rows:repeat(var(--fields),auto);grid-template-columns:32% repeat(3,1fr);font-size:14px}
+thead,tbody,tr{display:contents}
+td,th,thead th{padding:10px 0 10px 3px;border-bottom:1px solid var(--rule)}
+thead th{font-size:13px}
+th:first-child{border-color:var(--ink)}
+td.em,th.em{padding-left:3px}
+
+footer{font-size:13px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><b>C4-Migrate</b><span>Source retirement experiment</span><time datetime="2026-12-29">29 Dec 2026 UTC</time></header>
+<div class="title">
+<div><h1 id="route">Sydney to Frankfurt</h1>
+<p>20 writes per second and a persistent ping stream through Sydney. Direct TCP over WireGuard.</p></div>
+<div><label id="dest">Destination</label><div class="switch" role="group" aria-labelledby="dest">
+<button type="button" data-path="SYD-FRA" aria-pressed="true">Frankfurt</button>
+<button type="button" data-path="SYD-SYD" aria-pressed="false">Sydney</button></div></div>
+</div>
+<div class="controls">
+<div class="field"><label for="fixture">Matched workload</label><select id="fixture"></select></div>
+<div class="legend" aria-hidden="true"><span>Worst client gap</span><span class="hold">Application hold</span><span class="limit">1,000 ms limit</span></div>
+</div>
+<div id="results" aria-live="polite"></div>
+<details><summary>How the measurements work</summary>
+<p>Each workload has three separate migrations. Exit first waits for the source to exit and unmounts the disk. Freeze leaves the task stopped and freezes its private filesystem. Overlap starts that freeze alongside the checkpoint after draining requests. Both frozen modes retire the source after destination activation.</p>
+<p>Application hold runs from the request to close ingress through activation. The client gap is the longest time between successive successful write completions or successive ping replies. These clocks have different endpoints. The two bars share a scale and are not additive.</p>
+<p>A timing pass requires the hold, both client gaps and every request latency to stay below 1,000 ms. Margin is the time left before the largest of those measurements reaches the limit. All rows refer to synthetic workloads. Fault injection and higher-rate trials are excluded.</p>
+<p>Each path has eight matched sets. The Sydney-only series tested overlap in a later batch. On the Frankfurt route the order was varied within each set. The data describe these trials and do not establish a guaranteed bound.</p>
+</details>
+<footer><span>48 verified moves on four disposable EC2 hosts</span><a id="csv" href="2026-12-29-freeze.csv" download="2026-12-29-freeze.csv">Download all measurements (CSV)</a></footer>
+</main>
+<noscript>Enable JavaScript to explore the measurements, or download the CSV.</noscript>
+<script id="measurements" type="text/plain">
+path,group,run,method,start,result,rate,writes,pings,errors,live_passes,baseline_MBps,job_with_setup_s,final_disk,final_memory_wire,drain_ms,dump_ms,exit_offset_ms,docker_offset_ms,unmount_offset_ms,group_offset_ms,fs_offset_ms,stop_ms,transfer_ms,restore_ms,activate_ms,hold_ms,retire_ms,write_gap_ms,ping_gap_ms,client_gap_ms,latency_ms,worst_ms
+SYD-SYD,1,ledger3,freeze,2026-12-29T07:46:56.049963571Z,pass,20,125,113,0,2,312.404,4.412,458752,490802,47,47,,,,47,97,97,68,107,27,382,62,407.006921,406.943241,407.006921,361.617898,407.006921
+SYD-SYD,1,ledger4,exit,2026-12-29T07:47:09.990584042Z,pass,20,121,109,0,2,316.927,4.227,458752,497588,47,64,62,88,98,,,97,61,124,28,392,,396.18313,418.341382,418.341382,367.914067,418.341382
+SYD-SYD,5,pages1,freeze,2026-12-29T07:47:36.836750208Z,pass,20,361,340,0,2,239.943,16.278,458752,483888,48,46,,,,46,98,98,58,123,27,399,59,411.24785,419.555472,419.555472,371.842913,419.555472
+SYD-SYD,5,pages2,exit,2026-12-29T07:48:17.008487902Z,pass,20,362,341,0,2,240.084,16.251,458752,469915,47,56,54,79,98,,,97,62,132,27,411,,423.699618,428.482526,428.482526,384.292401,428.482526
+SYD-SYD,2,db1,exit,2026-12-29T07:48:42.265366175Z,pass,20,104,72,0,2,461.716,3.38,1245184,539794,47,65,63,89,134,,,133,58,112,27,421,,415.893511,418.332075,418.332075,386.538087,421
+SYD-SYD,2,db2,freeze,2026-12-29T07:48:52.552970117Z,pass,20,101,72,0,2,503.646,3.213,917504,533504,48,48,,,,49,107,106,67,101,27,383,58,419.267679,416.126723,419.267679,382.36612,419.267679
+SYD-SYD,3,db3,freeze,2026-12-29T07:49:03.070819063Z,pass,20,104,69,0,2,497.352,3.365,1179648,553627,48,49,,,,50,128,127,59,118,27,426,66,421.64953,423.997243,423.997243,396.321875,426
+SYD-SYD,3,db4,exit,2026-12-29T07:49:13.664377531Z,pass,20,97,81,0,2,498.97,3.09,983040,534460,47,67,65,91,141,,,141,54,117,27,429,,413.101767,438.195925,438.195925,387.966504,438.195925
+SYD-SYD,4,bulk,exit,2026-12-29T07:49:38.668798717Z,pass,20,366,343,0,2,237.536,16.474,524288,496917,48,120,118,142,158,,,157,65,129,28,472,,469.590445,492.01512,492.01512,441.489005,492.01512
+SYD-SYD,4,bulkqueue,freeze,2026-12-29T07:50:24.753474048Z,pass,20,437,413,0,2,187.923,20.007,458752,502099,48,64,,,,65,116,116,59,109,28,404,116,391.396219,424.034205,424.034205,373.215537,424.034205
+SYD-SYD,6,entropy1,exit,2026-12-29T07:50:53.545659842Z,pass,20,102,67,0,2,526.836,3.263,983040,904680,48,67,65,90,137,,,136,58,102,27,415,,402.459054,416.041059,416.041059,377.113425,416.041059
+SYD-SYD,6,entropy2,freeze,2026-12-29T07:51:03.704134242Z,pass,20,98,71,0,2,537.742,3.066,983040,910973,47,49,,,,50,98,98,63,121,27,388,63,384.954097,393.578938,393.578938,348.526716,393.578938
+SYD-SYD,7,entropy3,freeze,2026-12-29T07:51:13.626922786Z,pass,20,97,74,0,2,539.962,3.043,917504,883495,47,41,,,,42,104,104,76,117,27,404,49,423.492899,401.838607,423.492899,387.545985,423.492899
+SYD-SYD,7,entropy4,exit,2026-12-29T07:51:23.378441412Z,pass,20,102,74,0,2,527.175,3.26,1048576,1081208,48,46,44,71,113,,,112,60,114,27,404,,417.315697,416.015221,417.315697,383.717941,417.315697
+SYD-SYD,8,entropy5,exit,2026-12-29T07:51:33.658597923Z,pass,20,98,83,0,2,483.793,3.048,983040,1108878,47,47,45,68,109,,,108,75,110,27,410,,398.521577,421.508451,421.508451,371.042831,421.508451
+SYD-SYD,8,entropy6,freeze,2026-12-29T07:51:43.594373554Z,pass,20,101,71,0,2,515.026,3.232,983040,952254,49,42,,,,43,113,113,63,117,27,416,55,408.322418,427.185986,427.185986,381.947229,427.185986
+SYD-SYD,1,ledger6,overlap,2026-12-29T07:53:35.783717282Z,pass,20,122,111,0,2,315.767,4.279,393216,493228,47,49,,,,49,39,49,67,116,27,339,58,362.231335,364.194792,364.194792,316.861747,364.194792
+SYD-SYD,2,db5,overlap,2026-12-29T07:53:47.263537561Z,pass,20,95,72,0,2,510.158,2.93,983040,536361,47,48,,,,49,40,49,66,99,27,320,61,351.819645,331.47066,351.819645,314.729035,351.819645
+SYD-SYD,3,db6,overlap,2026-12-29T07:53:57.250677006Z,pass,20,96,78,0,2,519.795,2.963,917504,524139,47,48,,,,54,53,53,57,111,27,328,64,359.041666,346.792353,359.041666,319.246802,359.041666
+SYD-SYD,6,entropy7,overlap,2026-12-29T07:54:07.343122497Z,pass,20,94,74,0,2,527.333,2.898,917504,950725,47,48,,,,49,46,48,70,120,27,345,60,336.452934,358.160653,358.160653,307.515069,358.160653
+SYD-SYD,7,entropy8,overlap,2026-12-29T07:54:17.243230067Z,pass,20,98,74,0,2,520.185,3.094,917504,945659,47,42,,,,58,58,58,73,118,26,355,50,364.45033,356.409837,364.45033,326.540117,364.45033
+SYD-SYD,8,entropy9,overlap,2026-12-29T07:54:27.566368368Z,pass,20,98,75,0,2,518.396,3.083,1048576,830014,48,42,,,,79,79,79,72,117,27,390,56,372.886735,388.145017,388.145017,345.578197,390
+SYD-SYD,4,bulk3,overlap,2026-12-29T07:54:52.853285645Z,pass,20,363,340,0,2,242.442,16.305,458752,499670,48,68,,,,69,46,68,68,236,27,492,105,489.552893,506.058954,506.058954,455.496607,506.058954
+SYD-SYD,5,pages3,overlap,2026-12-29T07:55:39.295219027Z,pass,20,439,415,0,2,186.76,20.133,393216,480559,47,46,,,,47,41,46,68,146,27,380,62,404.473196,369.97878,404.473196,362.599729,404.473196
+SYD-FRA,1,ledger3,overlap,2026-12-29T08:03:16.958916356Z,pass,20,245,201,0,2,125.821,11.26,720896,492782,47,53,,,,54,34,53,309,125,27,598,61,848.480482,847.65679,848.480482,803.093533,848.480482
+SYD-FRA,1,ledger4,exit,2026-12-29T08:03:45.208104Z,pass,20,256,209,0,2,115.288,11.818,720896,504574,47,68,66,98,115,,,115,311,117,28,662,,921.470042,936.14987,936.14987,885.334485,936.14987
+SYD-FRA,1,ledger6,freeze,2026-12-29T08:04:13.732840354Z,pass,20,243,199,0,2,126.098,11.081,655360,501629,48,49,,,,50,81,81,306,123,27,617,53,889.736379,854.16373,889.736379,843.826376,889.736379
+SYD-FRA,4,bulk,exit,2026-12-29T08:04:53.788639999Z,miss,20,546,484,0,2,155.481,26.32,655360,505629,47,120,118,149,170,,,169,324,123,28,736,,995.060118,1003.44267,1003.44267,954.710388,1003.44267
+SYD-FRA,4,bulkqueue,freeze,2026-12-29T08:05:51.466128068Z,pass,20,562,501,0,2,150.329,27.068,655360,490911,47,66,,,,67,122,122,321,121,28,685,124,972.114774,941.497156,972.114774,930.084934,972.114774
+SYD-FRA,4,bulk3,overlap,2026-12-29T08:06:50.543955198Z,pass,20,935,862,0,2,80.669,45.637,786432,491475,48,68,,,,68,47,68,320,128,28,636,115,894.410111,908.968159,908.968159,858.684187,908.968159
+SYD-FRA,6,entropy1,freeze,2026-12-29T08:07:52.654524951Z,pass,20,237,184,0,2,106.119,10.744,1900544,1610586,47,52,,,,52,144,144,337,114,28,713,83,959.625182,980.541809,980.541809,932.466751,980.541809
+SYD-FRA,6,entropy2,overlap,2026-12-29T08:08:17.982314932Z,pass,20,233,181,0,2,107.431,10.573,1900544,1606595,47,53,,,,74,73,74,331,124,28,648,76,906.50651,917.182263,917.182263,883.158781,917.182263
+SYD-FRA,6,entropy7,exit,2026-12-29T08:08:43.034305185Z,pass,20,235,182,0,2,108.066,10.657,2031616,1686250,47,71,69,98,152,,,151,339,122,28,731,,977.893854,977.901212,977.901212,952.667388,977.901212
+SYD-FRA,5,pages1,overlap,2026-12-29T08:09:22.854356897Z,pass,20,950,878,0,3,79.911,46.439,851968,476547,48,48,,,,48,42,48,317,116,27,602,56,875.92499,850.893577,875.92499,833.623888,875.92499
+SYD-FRA,5,pages2,freeze,2026-12-29T08:10:41.403989522Z,pass,20,559,499,0,2,150.836,26.864,720896,470444,47,47,,,,48,94,94,324,133,28,670,58,931.067805,930.889283,931.067805,888.720912,931.067805
+SYD-FRA,5,pages3,exit,2026-12-29T08:11:40.287954742Z,pass,20,557,498,0,2,151.53,26.779,720896,466140,48,54,52,81,101,,,100,321,109,28,651,,920.069445,900.096375,920.069445,878.856822,920.069445
+SYD-FRA,2,db1,freeze,2026-12-29T08:12:23.555948888Z,pass,20,236,185,0,2,107.504,10.751,2097152,792455,48,53,,,,54,137,137,338,124,28,722,89,973.632167,972.35158,973.632167,946.380054,973.632167
+SYD-FRA,2,db2,exit,2026-12-29T08:12:48.731673482Z,miss,20,232,180,0,2,109.878,10.515,1835008,784400,47,72,69,95,153,,,152,341,126,28,739,,989.429635,1012.968315,1012.968315,964.267128,1012.968315
+SYD-FRA,2,db5,overlap,2026-12-29T08:13:13.564654336Z,pass,20,233,179,0,2,110.857,10.573,2097152,555184,47,53,,,,73,72,72,333,196,28,722,78,977.329029,992.675217,992.675217,951.955823,992.675217
+SYD-FRA,7,entropy3,exit,2026-12-29T08:13:38.516172561Z,miss,20,233,181,0,2,110.585,10.582,2228224,1687239,48,50,48,77,128,,,128,327,185,28,761,,1017.67866,1010.635776,1017.67866,988.50757,1017.67866
+SYD-FRA,7,entropy4,overlap,2026-12-29T08:14:03.68253754Z,pass,20,232,180,0,2,110.958,10.502,1966080,1608557,47,47,,,,81,80,81,337,137,27,677,54,931.535304,948.881415,948.881415,906.20247,948.881415
+SYD-FRA,7,entropy8,freeze,2026-12-29T08:14:28.639589488Z,pass,20,247,190,0,2,100.18,11.327,2031616,1807097,47,43,,,,44,127,127,347,128,28,724,54,979.754168,992.220424,992.220424,956.416117,992.220424
+SYD-FRA,3,db3,overlap,2026-12-29T08:14:54.436178312Z,pass,20,235,179,0,2,110.937,10.683,1900544,792278,48,53,,,,89,89,89,338,137,28,688,86,940.371886,939.232166,940.371886,915.034472,940.371886
+SYD-FRA,3,db4,freeze,2026-12-29T08:15:19.622907098Z,pass,20,252,197,0,2,94.37,11.576,1966080,799941,48,56,,,,57,130,130,334,134,28,722,84,978.969264,972.029684,978.969264,949.760811,978.969264
+SYD-FRA,3,db6,exit,2026-12-29T08:15:45.63777982Z,miss,20,231,178,0,2,111.36,10.531,2031616,556012,48,75,72,100,155,,,154,327,153,28,757,,1012.838256,1026.532977,1026.532977,988.502899,1026.532977
+SYD-FRA,8,entropy5,freeze,2026-12-29T08:16:10.738889909Z,miss,20,234,180,0,2,109.912,10.681,2031616,1867749,47,45,,,,46,140,140,341,129,28,730,60,990.071904,1001.268744,1001.268744,960.758941,1001.268744
+SYD-FRA,8,entropy6,exit,2026-12-29T08:16:35.809376892Z,pass,20,238,186,0,2,103.538,10.827,1900544,1686391,48,49,47,75,129,,,128,328,148,28,724,,983.180394,992.015455,992.015455,953.850155,992.015455
+SYD-FRA,8,entropy9,overlap,2026-12-29T08:17:01.109488082Z,pass,20,233,182,0,2,107.556,10.617,1900544,1678044,47,44,,,,68,68,68,338,118,28,644,56,893.367129,909.244282,909.244282,870.01171,909.244282
+</script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const csv = byId("measurements").textContent.trim();
+const [header,...lines] = csv.split("\n");
+const keys = header.split(",");
+const runs = lines.map(line => {
+  const values = line.split(",");
+  return Object.fromEntries(keys.map((k,i) => [k, k.endsWith("_ms") ? Number(values[i]) : values[i]]));
+});
+const methods = {exit:"Exit first",freeze:"Freeze",overlap:"Overlap"};
+const workloads = {
+  1:"512 MiB file ledger", 2:"512 MiB SQLite, first set", 3:"512 MiB SQLite, second set",
+  4:"2 GiB file ledger", 5:"2 GiB file ledger, huge pages",
+  6:"512 MiB SQLite, high entropy", 7:"High-entropy SQLite, huge pages 1",
+  8:"High-entropy SQLite, huge pages 2"
+};
+const options = byId("fixture");
+for (const group of [4,5,1,2,3,6,7,8]) {
+  if (runs.some(r => r.group == group)) options.add(new Option(workloads[group],String(group)));
+}
+const controls = Array.from(document.querySelectorAll("[data-path]"));
+const number = (n,decimals=0) => n.toLocaleString("en-US",{minimumFractionDigits:decimals,maximumFractionDigits:decimals});
+const axisMax = 1100;
+const percent = ms => (100*ms/axisMax)+"%";
+const margin = r => 1000-r.worst_ms;
+const median = values => {
+  const a = values.slice().sort((x,y)=>x-y);
+  return (a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2;
+};
+const format = (n,decimals=1) => number(n,decimals);
+function table(head,body,label){
+  return '<div class="tablebox" tabindex="0"><table style="--fields:'+head.length+'" aria-label="'+label+'"><thead><tr>'+
+    head.map(h=>'<th scope="col"'+(h==="Stop"?' class="em"':'')+'>'+h+'</th>').join("")+
+    '</tr></thead><tbody>'+body.map(row=>'<tr><th scope="row">'+row[0]+'</th>'+
+    row.slice(1).map((n,i)=>'<td'+(head[i+1]==="Stop"?' class="em"':'')+'>'+n+'</td>').join("")+
+    '</tr>').join("")+'</tbody></table></div>';
+}
+function plotRow(r){
+  const gap = r.client_gap_ms, hold = r.hold_ms;
+  const bar = (ms,cls) => '<div class="bar '+cls+'" style="width:'+percent(ms)+'">'+
+    (ms>1000?'<i style="width:'+(100*(ms-1000)/ms)+'%"></i>':'')+'</div>';
+  const n = (label,x,over) => '<div class="num'+(over?' over':'')+'"><span class="mobile">'+label+'</span>'+x+'</div>';
+  return '<div class="row"><div><b>'+methods[r.method]+'</b><small>'+r.run+'</small></div>'+
+    '<div class="track" aria-hidden="true">'+bar(gap,"gap")+bar(hold,"hold")+'</div>'+
+    n("Hold",number(hold),hold>=1000)+n("Client gap",format(gap,2),gap>=1000)+
+    n("Margin",(margin(r)<0?"−":"+")+format(Math.abs(margin(r)),2),r.result==="miss")+'</div>';
+}
+function draw(path){
+  const region = path==="SYD-FRA" ? "Frankfurt" : "Sydney";
+  byId("route").textContent="Sydney to "+region;
+  controls.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.path===path)));
+  const route = runs.filter(r=>r.path===path);
+  const rows = Object.keys(methods).map(m=>route.find(r=>r.method===m && r.group===options.value));
+  if(rows.some(r=>!r)){byId("results").textContent="This comparison is incomplete.";return;}
+  const axis = [0,250,500,750,1000].map((v,i)=>'<span'+(v===1000?' class="limit-text"':'')+
+    ' style="left:'+percent(v)+';transform:translateX('+(i?-50:0)+'%)">'+number(v)+'</span>').join("");
+  const measure = '<div class="chart"><div class="row columns"><div>Method</div><div class="axis">'+axis+
+    '</div><div>Hold</div><div>Client gap</div><div>Margin</div></div>'+rows.map(plotRow).join("")+'</div>';
+  const phaseRows = rows.map(r=>[methods[r.method],r.drain_ms,r.stop_ms,r.transfer_ms,r.restore_ms,r.activate_ms,
+    r.hold_ms-r.drain_ms-r.stop_ms-r.transfer_ms-r.restore_ms-r.activate_ms,r.hold_ms]);
+  const delta = rows[0].client_gap_ms - rows[2].client_gap_ms;
+  const comparison = 'For this workload the client gap with overlap was <strong>'+format(Math.abs(delta),2)+' ms '+
+    (delta>=0?'shorter':'longer')+'</strong> than with exit first. ';
+  const report = '<p>'+comparison+'The margin uses the largest client gap, request latency or hold. All intervals are in milliseconds.</p>'+
+    '<section class="analysis"><h2>Where the hold went</h2>'+
+    table(["Method","Drain","Stop","Transfer","Restore","Activate","Other","Hold"],phaseRows,"Application hold in milliseconds")+
+    '<p>Stop includes the final checkpoint and the steps that keep the original source from writing. Transfer includes the receiver acknowledgement. Other includes probes, journal writes and coordination.</p></section>';
+  const clocks = rows.map(r=>[methods[r.method],r.dump_ms,r.exit_offset_ms || "n/a",r.docker_offset_ms || "n/a",
+    r.unmount_offset_ms || "n/a",r.group_offset_ms || "n/a",r.fs_offset_ms || "n/a",r.retire_ms || "n/a"]);
+  const clocksOpen=byId("milestones") && byId("milestones").open;
+  const detail='<details id="milestones"'+(clocksOpen?' open':'')+'><summary>Source checkpoint and retirement timings</summary>'+
+    table(["Method","Checkpoint","Exit","Docker","Unmount","Cgroup","Disk freeze","Retire"],clocks,"Source timings in milliseconds")+
+    '<p>Checkpoint through disk freeze are offsets from the start of the source stop. Read the columns independently. Overlapping work can finish in either order, and rounding can differ from the controller by 1 ms.</p>'+
+    '<p>Exit is the process exit notification. Docker confirms the container has stopped. Cgroup records confirmation that the task group is frozen. Retire is a separate duration from the kill request through unmount after activation.</p></details>';
+  const summaryRows = Object.keys(methods).map(m=>{
+    const arm = route.filter(r=>r.method===m);
+    const mid=field=>format(median(arm.map(r=>r[field])),1);
+    return [methods[m],mid("stop_ms"),mid("hold_ms"),mid("client_gap_ms"),
+      format(Math.max(...arm.map(r=>r.worst_ms)),2),arm.filter(r=>r.result==="pass").length+" / "+arm.length];
+  });
+  byId("results").innerHTML=measure+report+detail+
+    '<section class="analysis"><h2>All matched sets to '+region+'</h2>'+
+    table(["Method","Median stop","Median hold","Median gap","Worst interval","Below 1 s"],summaryRows,"Matched tests by method")+
+    '<p>One run per method in each set. The worst interval includes individual request latency. Results exclude deliberate rollbacks.</p></section>';
+}
+options.addEventListener("change",()=>draw(controls.find(b=>b.getAttribute("aria-pressed")==="true").dataset.path));
+controls.forEach(b=>b.addEventListener("click",()=>draw(b.dataset.path)));
+byId("csv").href=URL.createObjectURL(new Blob([csv+"\n"],{type:"text/csv;charset=utf-8"}));
+draw("SYD-FRA");
+</script>
+</body>
+</html>
