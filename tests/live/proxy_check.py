@@ -83,7 +83,7 @@ def main():
         config = Path("haproxy.cfg").read_text().split("backend a\n")[0]
         config = config.replace("{socket}", control).replace("{origin}:{frontend}", frontend)
         if os.geteuid() != 0:
-            config = config.replace("    user nobody\n    group nogroup\n", "")
+            config = config.replace("    user nobody\n    gid 65534\n", "")
         for name in "ab":
             config += f"backend {name}\n    http-request return status 200 content-type text/plain string {name}\n"
         path = Path(temp, "proxy.cfg")

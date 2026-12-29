@@ -269,16 +269,16 @@ def observe(project, job):
 
 
 def interrupt(ssh, output, project, drop, delay_ms=0):
-    cmd = ["python3", "-B", "lab/stack_stage.py"]
+    cmd = ["python3", "-B", "/root/lab/stack_stage.py"]
     with (output / "events.jsonl").open("w") as err, subprocess.Popen(
-            [*ssh, "a", *cmd, "control-drop" if drop else "control", project, str(delay_ms)],
+            [*ssh("a"), *cmd, "control-drop" if drop else "control", project, str(delay_ms)],
             text=True, stdout=subprocess.PIPE, stdin=subprocess.PIPE,
             stderr=err) as ctl:
         line = ctl.stdout.readline()
         require(line, "no staged witness, see events.jsonl")
         ready = json.loads(line)
         require(ready["node"] in ("a", "b") and len(ready["id"]) == 32 and ready["id"].isalnum(), "invalid job")
-        proof = subprocess.check_output([*ssh, ready["node"], *cmd, "observe", project, ready["id"]], timeout=3)
+        proof = subprocess.check_output([*ssh(ready["node"]), *cmd, "observe", project, ready["id"]], timeout=3)
         stopped = json.loads(proof)
         require(len(stopped) == 5, "missing frozen services")
         (output / "frozen.json").write_text(json.dumps({**ready, "stopped": stopped}))

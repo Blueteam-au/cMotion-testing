@@ -3,11 +3,11 @@
     "cmotion": {
       "flake": false,
       "locked": {
-        "lastModified": 1798538235,
-        "narHash": "sha256-sgTzSeZv213oiTo8pzZ2pvgq07c5Z/ohodhb+imIPDI=",
+        "lastModified": 1798548885,
+        "narHash": "sha256-ZQf0R5jEvjS60kmQw/KYBKsgE9F0YUZqWVFrkO2SnMk=",
         "ref": "main",
-        "rev": "0f8e79408f12504236fa8c15a70bc92f735a6127",
-        "revCount": 21,
+        "rev": "b5637c4ec073ee551c5cec447c7419fdb4529ed7",
+        "revCount": 24,
         "type": "git",
         "url": "https://github.com/Blueteam-au/cMotion.git"
       },

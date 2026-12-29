@@ -17,7 +17,7 @@ def render(config, name):
     if config["node"] == "b":
         return label, f"""global
     user nobody
-    group nogroup
+    gid 65534
 defaults
     mode http
     retries 0

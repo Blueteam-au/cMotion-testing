@@ -1,5 +1,6 @@
 """Drive consecutive moves, recording client timings and checking ledger continuity."""
 from budget import check_admission, pressure_refusal, readiness_refusal, timing_fields
+from lab_ssh import admin_ssh
 from wan_fixtures import ENTROPY, WAN_NAMES
 
 import argparse
@@ -161,16 +162,15 @@ def audit(traces, *, acknowledged_only=False):
                 ledger=ledger.hexdigest())
 
 
-def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal, client_node="b"):
+def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal, client_node="b", sudo=False):
     if path.exists():
         raise FileExistsError(path)
     if count < 1 or rate < 1:
         raise ValueError("expected positive move count and write rate")
     # For remote runs the workstation uses its own lab credentials. Neither
     # host needs a general login key to its peer.
-    ssh = ["ssh", "-T", "-F", str(ssh_config), "-oBatchMode=yes"] if ssh_config else []
-    controller = [*ssh, "a"] if ssh else []
-    client_host = [*ssh, client_node] if ssh else []
+    controller = admin_ssh(ssh_config, "a", sudo)
+    client_host = admin_ssh(ssh_config, client_node, sudo)
     cfg = json.loads(subprocess.check_output([*controller, "cat", "/etc/c4-migrate/config.json"]))
     if cfg["hook"] != "/root/lab/handoff.py" or cfg["node"] != "a":
         raise ValueError("expected lab controller configuration")
@@ -180,7 +180,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
         raise ValueError("invalid test port")
 
     def snap():
-        if ssh:
+        if client_host:
             return subprocess.check_output([
                 *client_host, "curl", "--fail", "--silent", "--max-time", "20",
                 f"http://{host}:{port}/verify",
@@ -193,7 +193,7 @@ def run(path, count, rate, workload, ssh_config, target_delta_ms, expect_refusal
     before = status()
     source = before["owners"][workload]["node"]
     d = dict(rate=rate, initial=snap(), route=[source], moves=[], workload=workload,
-             client=client_node if ssh else "a")
+             client=client_node if client_host else "a")
     cmd = [*client_host, "python3", "/root/lab/client.py", host, str(rate), str(port)]
     options = ["--target-delta-ms", str(target_delta_ms)] if target_delta_ms else []
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
@@ -239,6 +239,7 @@ if __name__ == "__main__":
     parser.add_argument("rate", nargs="?", type=int)
     parser.add_argument("--workload", choices=WAN_NAMES, default="demo")
     parser.add_argument("--ssh-config", type=Path, help="workstation config with a and b aliases")
+    parser.add_argument("--sudo", action="store_true", help="use sudo -n on both SSH guests")
     parser.add_argument("--client-node", choices=("a", "b"), default="b",
                         help="SSH lab host running the client (use a for a source-local WAN test)")
     parser.add_argument("--target-delta-ms", type=int)
@@ -246,6 +247,8 @@ if __name__ == "__main__":
                         help="fail if any request latency or completion gap reaches this limit")
     parser.add_argument("--expect-refusal", action="store_true")
     args = parser.parse_args()
+    if args.sudo and not args.ssh_config:
+        parser.error("--sudo requires --ssh-config")
     if args.budget_ms <= 0:
         parser.error("provide a positive client budget")
     if args.moves is None:
@@ -255,7 +258,7 @@ if __name__ == "__main__":
         parser.error("provide a write rate")
     else:
         trace = run(args.file, args.moves, args.rate, args.workload, args.ssh_config,
-                    args.target_delta_ms, args.expect_refusal, args.client_node)
+                    args.target_delta_ms, args.expect_refusal, args.client_node, args.sudo)
     summary = verify(trace)
     print(json.dumps(summary, indent=2))
     if summary["worstTotalMs"] >= args.budget_ms:

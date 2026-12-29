@@ -67,6 +67,7 @@ else:
 if len(counts) != 1:
     raise RuntimeError("inconsistent ledgers")
 sequence = counts.pop()
+ring_start = sequence  # A cold start reopens the ledger with an empty RAM ring.
 if any(f.tell() != sequence * record_bytes for f in ledgers.values()):
     raise RuntimeError("partial ledger record")
 
@@ -81,6 +82,7 @@ def state(verify=False):
         status.update(dirtyBytes=dirty_bytes, recordBytes=record_bytes)
     if verify and not peers:
         status["memory"] = hashlib.sha256(memory).hexdigest()
+        status["ringStart"] = ring_start
         status["ring"] = hashlib.sha256(ring).hexdigest()
         status["files"] = {}
         for target in ledgers:

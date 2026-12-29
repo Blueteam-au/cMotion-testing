@@ -9,9 +9,20 @@ import stack_check
 import stack_config
 import stack_report
 import stack_stage
+from lab_ssh import admin_ssh
 
 
 class StackTests(unittest.TestCase):
+    def test_admin_sudo_is_opt_in_and_only_on_the_remote_side(self):
+        prefix = ["ssh", "-T", "-F", "config path", "-oBatchMode=yes", "a"]
+        self.assertEqual(admin_ssh(Path("config path"), "a"), prefix)
+        self.assertEqual(admin_ssh(Path("config path"), "a", True), prefix + ["sudo", "-n", "--"])
+        self.assertEqual(admin_ssh(None, "a"), [])
+        with self.assertRaises(ValueError):
+            admin_ssh(None, "a", True)
+        with self.assertRaises(ValueError):
+            admin_ssh("lab.conf", "-F", True)
+
     def test_refusal_before_fault_keeps_audit_but_fails_injection(self):
         owner = {"node": "a", "generation": "original"}
         status = {"owners": {"pocket": owner}}
@@ -49,7 +60,7 @@ class StackTests(unittest.TestCase):
                 patch("stack_check.subprocess.Popen", writer), patch("stack_check.inject_fault", refuse), \
                 patch("stack_check.validate_state"), patch("stack_check.verify") as verify:
             out = Path(root) / "attempt"
-            args = SimpleNamespace(config="lab.conf", project="pocket", output=out, previous=None,
+            args = SimpleNamespace(config="lab.conf", sudo=False, project="pocket", output=out, previous=None,
                                    interrupt_staged=True, rollback=True, collapse=False)
             with self.assertRaisesRegex(RuntimeError, "fault injection failed"):
                 stack_check.drive(args)
@@ -284,6 +295,22 @@ class StackTests(unittest.TestCase):
             self.assertEqual(stack_check.expected_ring("bravo", start, end, 128),
                              hashlib.sha256(actual).hexdigest())
 
+    def test_ring_after_cold_start_keeps_ledger_sequence(self):
+        def state(start, seq):
+            return dict(seq=seq, ringStart=start, dirtyBytes=128,
+                        ring=stack_check.expected_ring("alpha", start, seq, 128))
+
+        old, new = state(296, 296), state(296, 443)
+        stack_check.verify_ring("alpha", old, new)
+        stack_check.verify_ring("alpha", new, state(296, 584))
+        for bad in ({"ringStart": 0}, {"ring": state(0, 443)["ring"]}, {"ring": "bad"}):
+            with self.assertRaises(RuntimeError):
+                stack_check.verify_ring("alpha", old, new | bad)
+        with self.assertRaises(RuntimeError):
+            stack_check.verify_ring("alpha", old | {"ring": "bad"}, new)
+        with self.assertRaises(RuntimeError):
+            stack_check.verify_ring("alpha", state(297, 296), state(297, 443))
+
     def test_continue_requires_same_owner_process_sequence_and_offsets(self):
         prior = {"route": "a", "state": {"boot": "api", "seq": 7, "services": {
             k: {"boot": k, "seq": 7, "offsets": {"/data": 28672}} for k in stack_config.WORKERS}}}
@@ -393,6 +420,24 @@ class StackTests(unittest.TestCase):
             self.assertEqual(stack_check.verify_dns(net), 1)
             (net / "nf_conntrack").write_text(query + query.replace("32882", "43860"))
             with self.assertRaises(RuntimeError):
+                stack_check.verify_dns(net)
+
+    @patch("stack_check.subprocess.check_output")
+    def test_dns_without_procfs_uses_container_netlink(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            net = Path(tmp, "1234/net")
+            net.mkdir(parents=True)
+            (net / "udp").write_text(" 8215: 0B00007F:8072 00000000:0000 07\n")
+            command.return_value = ("ipv4 2 udp 17 12 src=127.0.0.1 dst=127.0.0.11 sport=39018 dport=53 "
+                                    "src=127.0.0.11 dst=127.0.0.1 sport=32882 dport=39018 mark=0 use=2\n")
+            self.assertEqual(stack_check.verify_dns(net), 1)
+            self.assertEqual(command.call_args.args[0][:4],
+                             ["nsenter", f"--net={tmp}/1234/ns/net", "--", "conntrack"])
+            command.return_value = command.return_value.replace("32882", "43860")
+            with self.assertRaisesRegex(RuntimeError, "stale Docker DNS"):
+                stack_check.verify_dns(net)
+            command.side_effect = FileNotFoundError("conntrack")
+            with self.assertRaises(FileNotFoundError):
                 stack_check.verify_dns(net)
 
 

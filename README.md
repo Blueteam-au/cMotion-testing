@@ -28,7 +28,11 @@ The runner gives `go test` a temporary [overlay](tools/cmotion.py). The tests co
 
 The [GitHub Actions workflow](.github/workflows/check.yml) runs the Python tests with repository access alone. With an optional `CMOTION_READ_TOKEN` Actions secret scoped to read cMotion contents, it also checks out the locked CLI revision and runs `make check build`. Local runs use your Git authentication.
 
-## NixOS and guest setup
+## Two-host labs
+
+For Ubuntu, Debian and Fedora use the [Linux procedure](tests/live/linux.md). The [compatibility report](docs/linux-validation.md) covers package versions, SELinux, recovery and the effect of disk pressure on clients.
+
+### NixOS and guest setup
 
 Follow the [NixOS installation guide](docs/nixos.md) and [pair example](examples/pair.nix) to deploy cMotion on two hosts.
 
@@ -48,6 +52,7 @@ For a disposable pair, run `make guest OUT="$PWD/.local/guest"` once on the work
 
 | Experiment | Procedure | Measurements |
 | --- | --- | --- |
+| Linux distributions | [Native packages and CRIU](tests/live/linux.md) | [Compatibility and timing](docs/linux-validation.md) |
 | Single service and recovery | [Two-host lab](tests/live/README.md) | [Initial runs](docs/validation.md) and [EC2 runs](docs/ec2-validation.md) |
 | Multi-service workloads | [Compose lab](tests/live/compose.md) | [Project migration](docs/compose-validation.md) |
 | Subsecond admission | [Workloads and settings](docs/subsecond-validation.md) | [Client gaps](docs/results/2026-12-29-subsecond-clients.csv) |

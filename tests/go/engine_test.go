@@ -3,11 +3,13 @@ package migration
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-const containersURL = "http://docker/v1.52/containers/"
+const containersURL = "http://docker/v1.45/containers/"
 
 type roundTrip func(*http.Request) (*http.Response, error)
 
@@ -69,10 +71,10 @@ func TestDockerCompatibility(t *testing.T) {
 	}
 	calls := map[string]int{}
 	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		if r.Method != "GET" || r.Host != "docker" || !strings.HasPrefix(r.URL.Path, "/v1.52/") {
+		if r.Method != "GET" || r.Host != "docker" || !strings.HasPrefix(r.URL.Path, "/v1.45/") {
 			t.Fatal(r.Method, r.URL)
 		}
-		path := strings.TrimPrefix(r.URL.Path, "/v1.52/")
+		path := strings.TrimPrefix(r.URL.Path, "/v1.45/")
 		calls[path]++
 		body, ok := responses[path]
 		code := 200
@@ -91,7 +93,15 @@ func TestDockerCompatibility(t *testing.T) {
 			t.Fatal(path, calls)
 		}
 	}
+	responses["info"] = strings.Replace(info, "{", `{"SecurityOptions":["name=selinux","name=seccomp,profile=builtin"],`, 1)
+	labeled, err := n.dockerCompatibility(client)
+	must(t, err)
+	if !strings.Contains(labeled[0], "name=selinux") || labeled[0] == got[0] {
+		t.Fatal("SELinux was omitted from the compatibility check")
+	}
+	responses["info"] = info
 	for _, tc := range []struct{ path, body string }{
+		{"version", `{"Version":"26.1.5","Components":[{"Name":"runc","Version":"1.1.15+ds1"}]}`},
 		{"info", strings.Replace(info, "true", "false", 1)},
 		{"info", strings.Replace(info, "c4-restore", "c4-restore-1", 1)},
 		{"info", strings.Replace(info, "systemd", "cgroupfs", 1)},
@@ -110,6 +120,33 @@ func TestDockerCompatibility(t *testing.T) {
 			t.Errorf("accepted %s %s", tc.path, tc.body)
 		}
 		responses[tc.path] = saved
+	}
+}
+
+func TestRestoreRuntimeVersion(t *testing.T) {
+	for _, version := range []string{"1.1.15+ds1", "v1.1.15", "runc version 1.1.15+ds1\ncommit: abc"} {
+		if err := checkRuncVersion(version); err == nil || !strings.Contains(err.Error(), "cgroup") {
+			t.Errorf("runc %q accepted or no explanation: %v", version, err)
+		}
+	}
+	for _, version := range []string{"1.3.4", "runc version 1.5.3\ncommit: abc", "1.11.0"} {
+		must(t, checkRuncVersion(version))
+	}
+}
+
+func TestMPTCPPreflightMatchesOnlyApplicationDescriptors(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Symlink("socket:[123]", filepath.Join(dir, "4")))
+	must(t, os.Symlink("/data/ledger", filepath.Join(dir, "5")))
+	const dns = "LISTEN 0 4096 127.0.0.11:36214 0.0.0.0:* ino:1234 sk:17 cgroup:/system.slice/docker.service"
+	must(t, checkListenerFDs(dir, ""))
+	must(t, checkListenerFDs(dir, dns))
+	err := checkListenerFDs(dir, dns+"\nLISTEN 0 4096 *:5000 *:* ino:123 sk:1234")
+	if err == nil || !strings.Contains(err.Error(), "GODEBUG=multipathtcp=0") {
+		t.Fatalf("missing guidance for application listener: %v", err)
+	}
+	if checkListenerFDs(dir, "LISTEN 0 4096 *:5000 *:*") == nil {
+		t.Fatal("accepted a listener report without socket identifiers")
 	}
 }
 

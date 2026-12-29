@@ -1,6 +1,8 @@
 # Two-host acceptance test
 
-Run this only on disposable, compatible x86-64 NixOS guests. The test controls Docker, mounts private ext4 files and can deliberately interrupt a migration. The HAProxy instance on A is a test fixture. It accepts unauthenticated synthetic writes from the lab network. A production traffic adapter must meet the [handoff contract](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#handoff-contract).
+For Ubuntu, Debian or Fedora, follow the [Linux host setup and tests](linux.md). The instructions below use NixOS.
+
+Run this only on disposable, compatible x86-64 guests. The test controls Docker, mounts private ext4 files and can deliberately interrupt a migration. The HAProxy instance on A is a test fixture. It accepts unauthenticated synthetic writes from the lab network. A production traffic adapter must meet the [handoff contract](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#handoff-contract).
 
 For a one-way, intercontinental test with a source-local client, follow the [WAN procedure](wan.md).
 

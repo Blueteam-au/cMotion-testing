@@ -1,5 +1,6 @@
 """Exercise the full Compose project under writes from B. Run from the workstation."""
 from budget import hold_to_activate, pressure_refusal, readiness_refusal, timing_fields
+from lab_ssh import admin_ssh
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -132,8 +133,16 @@ def audit_volume(project, worker, pid, spec, docker_mount, env, generation):
 def verify_dns(net):
     ports = {int(line.split()[1].split(":")[1], 16) for line in (net / "udp").read_text().splitlines()
              if "0B00007F:" in line}
-    flows = [int(re.findall(r"sport=(\d+)", line)[-1])
-             for line in (net / "nf_conntrack").read_text().splitlines()
+    try:
+        table = (net / "nf_conntrack").read_text()
+    except FileNotFoundError:
+        # Kernels without CONFIG_NF_CONNTRACK_PROCFS expose the same tuples
+        # via netlink. Query the container's network namespace from the host.
+        table = subprocess.check_output(
+            ["nsenter", f"--net={net.parent / 'ns/net'}", "--", "conntrack", "-L",
+             "-f", "ipv4", "-p", "udp", "--dst", "127.0.0.11", "-o", "extended"],
+            text=True)
+    flows = [int(re.findall(r"sport=(\d+)", line)[-1]) for line in table.splitlines()
              if "dst=127.0.0.11 " in line and "udp " in line]
     require(len(ports) == 1 and set(flows) <= ports, "stale Docker DNS mapping in new namespace")
     return len(flows)
@@ -172,6 +181,19 @@ def audit(project, config):
     return {"generation": generations.pop(), "services": out}
 
 
+def verify_ring(name, old, service):
+    # Earlier fixtures always started the replay at record zero. A maintenance
+    # restart retains the files but allocates a fresh, zero-filled ring.
+    start = old.get("ringStart", 0)
+    require(type(start) is int and 0 <= start <= old["seq"]
+            and service.get("ringStart") == old.get("ringStart"), f"invalid ring start in {name}")
+    width = service.get("dirtyBytes", 65536)
+    if start:
+        require(old["ring"] == expected_ring(name, start, old["seq"], width), f"bad initial ring in {name}")
+    require(service["ring"] == expected_ring(name, start, service["seq"], width),
+            f"dirty RAM mismatch in {name}")
+
+
 def verify(before, after, report, seq, generation):
     validate_state(after, seq, before)
     require(report["generation"] == generation, "wrong active generation")
@@ -179,8 +201,7 @@ def verify(before, after, report, seq, generation):
         old = before["services"][name]
         require(service["memory"] == old["memory"], f"RAM checksum changed in {name}")
         require(service["files"] == old["files"], f"file checksum changed in {name}")
-        require(service["ring"] == expected_ring(name, 0, seq, service.get("dirtyBytes", 65536)),
-                f"dirty RAM mismatch in {name}")
+        verify_ring(name, old, service)
         checked = report["services"][name]["mounts"]
         require(set(service["files"]) == set(checked), "missing host verification")
         for dest, checksum in service["files"].items():
@@ -263,18 +284,20 @@ def inject_fault(args, ssh, output):
         "lose-activation", args.project]
     with (output / "events.jsonl").open("w") as err:
         proof = json.loads(subprocess.check_output(
-            [*ssh, "a", "python3", "-B", "lab/stack_stage.py", *command], stderr=err))
+            [*ssh("a"), "python3", "-B", "/root/lab/stack_stage.py", *command], stderr=err))
     if args.interrupt_phase:
         (output / "interruption.json").write_text(json.dumps(proof))
     return proof
 
 
 def drive(args):
-    ssh = ["ssh", "-T", "-F", str(args.config), "-oBatchMode=yes"]
-    remote = ["python3", "-B", "lab/stack_check.py", args.project]
+    def ssh(node):
+        return admin_ssh(args.config, node, args.sudo)
+
+    remote = ["python3", "-B", "/root/lab/stack_check.py", args.project]
 
     def call(node, *cmd):
-        return json.loads(subprocess.check_output([*ssh, node, *cmd], timeout=480))
+        return json.loads(subprocess.check_output([*ssh(node), *cmd], timeout=480))
 
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
@@ -301,7 +324,7 @@ def drive(args):
         pages = {"beforeKiB": call(source, *remote, "--huge-page-kib")}
         print("anonymous huge pages before move, KiB", pages["beforeKiB"], flush=True)
     trace = output / "client.jsonl"
-    with trace.open("w") as records, subprocess.Popen([*ssh, "b", *remote, "--writer"], stdin=subprocess.PIPE,
+    with trace.open("w") as records, subprocess.Popen([*ssh("b"), *remote, "--writer"], stdin=subprocess.PIPE,
                                                        stdout=records) as client:
         try:
             for _ in range(200):
@@ -313,7 +336,7 @@ def drive(args):
             else:
                 raise RuntimeError("writer failed to warm up")
             if args.collapse:
-                pages["collapseMs"] = call(source, "python3", "-B", "lab/stack_huge.py",
+                pages["collapseMs"] = call(source, "python3", "-B", "/root/lab/stack_huge.py",
                                             status["owners"][args.project]["generation"])
                 pages["preparedKiB"] = call(source, *remote, "--huge-page-kib")
                 print("preparation under writes", pages, flush=True)
@@ -336,7 +359,7 @@ def drive(args):
                         move += ["--disk-verification", args.disk_verification]
                     if args.delta_ms:
                         move += ["--target-delta-ms", str(args.delta_ms)]
-                    moved = subprocess.run([*ssh, "a", *move, "move", args.project, target], stderr=err, stdout=out)
+                    moved = subprocess.run([*ssh("a"), *move, "move", args.project, target], stderr=err, stdout=out)
                 failed = bool(moved.returncode)
             time.sleep(.75)
         finally:
@@ -419,6 +442,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("project", choices=PORTS)
     parser.add_argument("--config", type=Path, default=Path("lab.conf"))
+    parser.add_argument("--sudo", action="store_true", help="use sudo -n on both SSH guests")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--previous", type=Path, help="reuse the last verified destination as the next baseline")
     parser.add_argument("--budget", type=int, default=1000)

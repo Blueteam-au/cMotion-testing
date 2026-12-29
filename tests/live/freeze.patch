@@ -16,8 +16,8 @@
  			// an ordinary runtime, fail instead of booting a fresh writer.
  			args = append(args, "--runtime", n.runtime(), "--entrypoint", restoreOnly)
  		}
--		if n.member != nil || restore && n.h.StageStopped && !n.source {
-+		if n.labGuest || n.member != nil || restore && n.h.StageStopped && !n.source {
+-		if n.needsRuntimeConfig(restore, net) {
++		if n.labGuest || n.needsRuntimeConfig(restore, net) {
  			args = append(args, "--annotation", "org.criu.config="+n.work("runc.conf"))
  		}
  		mounts, err := n.mountArgs()

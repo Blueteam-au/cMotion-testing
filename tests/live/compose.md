@@ -1,5 +1,7 @@
 # Compose acceptance procedure
 
+For a five-service `pocket` round trip on Ubuntu, Debian or Fedora, see [Linux host setup](linux.md#render-and-run). The full procedure below uses NixOS.
+
 Use the two disposable hosts, restricted network, SSH configuration and guest flake described in [Prepare the lab](README.md#prepare-the-lab). The five-service projects have a diskless API, two workers with named volumes, one with a host bind mount, and one with both kinds of storage. The test drives writes from B through a test-only HAProxy on A. The project is a new deployment. Never run this procedure on hosts with existing workloads.
 
 ## Provision and render

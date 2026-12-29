@@ -1,0 +1,13 @@
+platform,trial,final_cli,restore,ordinary_tcp,target_delta_ms,commits,rolled_back,chunks,bytes,requests,max_cutover_gap_ms,max_gap_ms,max_request_ms,max_hold_ms,under_1s
+ubuntu-rc,oci01,0,local-paging,0,50,0,1,48,6291456,51,,555.678,530.207,538,1
+ubuntu-rc,oci02,0,local-paging,0,50,0,1,48,6291456,51,,529.983,504.492,543,1
+ubuntu-rc,oci03,0,local-paging,1,50,2,0,132,17301504,135,420.957,420.957,395.484,421,1
+ubuntu-rc,oci04,1,local-paging,1,50,2,0,140,18350080,143,439.709,439.709,414.226,439,1
+ubuntu-rc,oci05,1,local-paging,1,50,2,0,148,19398656,151,464.007,464.007,438.542,456,1
+debian-rc,oci01,1,eager,1,50,2,0,155,20316160,158,653.29,653.29,627.781,673,1
+debian-rc,oci02,1,local-paging,1,50,0,1,65,8519680,68,,152.067,126.566,,1
+debian-rc,oci03,1,local-paging,1,50,2,0,155,20316160,158,686.931,686.931,661.38,719,1
+debian-rc,oci04,1,local-paging,1,100,2,0,181,23724032,184,591.16,591.16,565.652,589,1
+fedora-rc,oci01,1,eager,1,50,2,0,138,18087936,141,590.677,590.677,565.137,605,1
+fedora-rc,oci02,1,local-paging,1,50,2,0,140,18350080,143,532.103,532.103,506.504,529,1
+fedora-rc,oci03,1,local-paging,1,50,2,0,148,19398656,151,532.215,532.215,506.623,531,1
