@@ -28,6 +28,10 @@ The runner gives `go test` a temporary [overlay](tools/cmotion.py). The tests co
 
 The [GitHub Actions workflow](.github/workflows/check.yml) runs the Python tests with repository access alone. With an optional `CMOTION_READ_TOKEN` Actions secret scoped to read cMotion contents, it also checks out the locked CLI revision and runs `make check build`. Local runs use your Git authentication.
 
+## Native Kubernetes lab
+
+The [native qualification harness](tests/native/README.md) runs two disposable K3s nodes, a stateful process, a stable gateway and a persistent client. It can also verify two local PVCs and SQLite integrity. It requires a matching cMotion checkout with the experimental native plugin.
+
 ## Two-host labs
 
 For Ubuntu, Debian and Fedora use the [Linux procedure](tests/live/linux.md). The [compatibility report](docs/linux-validation.md) covers package versions, SELinux, recovery and the effect of disk pressure on clients.

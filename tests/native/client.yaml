@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: witness
+  namespace: cmotion-lab
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: witness
+      image: docker.io/library/cmotion-lab:v1
+      imagePullPolicy: Never
+      args: ["client"]
+      securityContext:
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
