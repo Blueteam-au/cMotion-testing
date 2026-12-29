@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "cmotion": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798538235,
+        "narHash": "sha256-sgTzSeZv213oiTo8pzZ2pvgq07c5Z/ohodhb+imIPDI=",
+        "ref": "main",
+        "rev": "0f8e79408f12504236fa8c15a70bc92f735a6127",
+        "revCount": 21,
+        "type": "git",
+        "url": "https://github.com/Blueteam-au/cMotion.git"
+      },
+      "original": {
+        "ref": "main",
+        "type": "git",
+        "url": "https://github.com/Blueteam-au/cMotion.git"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797808816,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "cmotion": "cmotion",
         "nixpkgs": "nixpkgs"
       }
     }

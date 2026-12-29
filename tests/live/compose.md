@@ -12,7 +12,7 @@ For `pocket`, the usual lab settings suffice. For `atlas`, match the [large qual
 }
 ```
 
-On the workstation, use a clean checkout with Docker Compose v2, Go and Python 3.11+. Change the private addresses and keep the same source files for the duration of the test. The scripts are part of the configuration fingerprint.
+On the workstation, use a clean cMotion-testing checkout with Docker Compose v2, Go and Python 3.11+. Use the same source revision or `CMOTION_SRC` override as the guest tree. Change the private addresses and keep the same source files for the duration of the test. The scripts are part of the configuration fingerprint.
 
 ```sh
 make build
@@ -147,7 +147,7 @@ python3 -B tests/live/stack_check.py huge --previous .local/combined-ab --output
 python3 -B tests/live/stack_report.py --continuous .local/combined-ab .local/combined-ba
 ```
 
-The lab defaults to the availability profile, with a 100 ms residual target, 500 ms preferred total and 999 ms admission ceiling. Use `--profile maintenance` to test the 200 ms residual target on a constrained link. To isolate pacing, omit all three pacing flags and keep `--max-in-flight 32 --max-latency-ms 350`. With `--pace-delay-ms` alone the controller uses the previous single leased round. The [hook contract](../../docs/operations.md#handoff-contract) specifies lease and observation semantics.
+The lab defaults to the availability profile, with a 100 ms residual target, 500 ms preferred total and 999 ms admission ceiling. Use `--profile maintenance` to test the 200 ms residual target on a constrained link. To isolate pacing, omit all three pacing flags and keep `--max-in-flight 32 --max-latency-ms 350`. With `--pace-delay-ms` alone the controller uses the previous single leased round. The [hook contract](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#handoff-contract) specifies lease and observation semantics.
 
 To reproduce the 850 Mbit/s timing policy, render both hosts with `--profile maintenance --target-delta-ms 300 --overhead-ms 475` in place of `--profile availability`. Keep `--forecast-lead-ms 75` and the progressive lease options. Compare with and without `--compress-final-memory`. The same arguments work with `config.py` for standalone containers. These are configuration options. A one-off `move` command may only tighten explicit limits.
 

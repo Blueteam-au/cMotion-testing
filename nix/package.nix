@@ -1,4 +1,4 @@
-{ lib, buildGoModule, makeWrapper, docker, openssh, util-linux, e2fsprogs, runc, criu
+{ cmotionSrc, lib, buildGoModule, makeWrapper, docker, openssh, util-linux, e2fsprogs, runc, criu
 , systemd, coreutils, lvm2, thin-provisioning-tools, lazyRestore ? false, volumeTracking ? "full" }:
 let
   checkpoint = if lazyRestore then import ./criu.nix { inherit criu; } else criu;
@@ -6,10 +6,7 @@ in
 buildGoModule {
   pname = "cmotion";
   version = "0.1.0";
-  src = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [ ../go.mod ../main.go ../internal ../LICENSE ../NOTICE ];
-  };
+  src = cmotionSrc;
   vendorHash = null;
   nativeBuildInputs = [ makeWrapper ];
   postInstall = ''

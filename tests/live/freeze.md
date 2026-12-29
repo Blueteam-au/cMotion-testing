@@ -19,12 +19,12 @@ The overlap test depends on a quiescent application once all requests have drain
 ## Setup
 
 1. Prepare fresh private WireGuard peers using the network settings in the [WAN lab setup](wan.md#direct-tcp-comparison-inside-wireguard). Use the patch and configuration commands below for this experiment. The complete series keeps many independent workloads alive. The recorded hosts each had 8 vCPUs, 32 GiB of RAM, a 64 GiB root volume and 24 GiB of tmpfs staging capacity.
-2. Start with an unpatched disposable copy on each guest. Apply each patch once before building or bootstrapping any service. Set `NODE` to `a` or `b`. Leave the ordinary restricted SSH worker available for recovery. The patch adds a CRIU configuration annotation when the source container is created.
+2. Start in the root of an unpatched [guest tree](README.md#prepare-the-lab) on each host. Apply each patch once before building or bootstrapping any service. Set `NODE` to `a` or `b`. Leave the ordinary restricted SSH worker available for recovery. The patch adds a CRIU configuration annotation when the source container is created.
 3. On B allow the proxy ports 18080 through 18106 and the single-use receiver on 19090 only from A inside WireGuard. Use the same TCP settings and warmed HTTP/2 path for all trials. Keep the controller and client on A.
 
 ```sh
-patch -p1 < tests/live/direct.patch
-patch -p1 < tests/live/freeze.patch
+patch -d cmotion -p1 < tests/live/direct.patch
+patch -d cmotion -p1 < tests/live/freeze.patch
 python3 -B tests/live/config.py "$NODE" 10.242.99.1 10.242.99.2 512 1024 \
   --wan-pipeline --transport-pairs --freeze-trials --auto-recover \
   --long-baseline --compress-final-memory --target-delta-ms 380 \
@@ -79,7 +79,7 @@ Choose `--abort-after-probe direct` for the same test over the one-use data conn
 
 ### Reusing healthy workers during an injected abort
 
-For this optional follow-up, apply `patch -p1 < tests/live/freeze-reuse.patch` after the other two patches on both guests before building. Confirm identical worker binaries. With a fresh ledger, compare the reconnect and reuse paths in order. Run the second trial only when the first rollback is complete, the same source is healthy and admission checks pass.
+For this optional follow-up, apply `patch -d cmotion -p1 < tests/live/freeze-reuse.patch` after the other two patches on both guests before building. Confirm identical worker binaries. With a fresh ledger, compare the reconnect and reuse paths in order. Run the second trial only when the first rollback is complete, the same source is healthy and admission checks pass.
 
 ```sh
 python3 -B tests/live/transport.py lab.conf ledger5 first --cutover overlap --abort-after-probe direct

@@ -22,7 +22,7 @@ The **maximum gap** is measured on the client between completed writes across th
 
 ## Comparing disk verification
 
-In the first matched series, both modes ran in both directions with the same deployment. The order was stream, readback, readback, stream. The [readback policy](compose.md#disk-verification) rechecked 87.65 and 88.54 GiB of staged data on the first pass. The slowest service spent 23.66 and 22.29 seconds rereading, including its serial mounts. Final rereads cost 3 and 2 ms. The per-service work can overlap other operations, and cached reads are possible.
+In the first matched series, both modes ran in both directions with the same deployment. The order was stream, readback, readback, stream. The [readback policy](https://github.com/Blueteam-au/cMotion/blob/main/docs/compose.md#disk-verification) rechecked 87.65 and 88.54 GiB of staged data on the first pass. The slowest service spent 23.66 and 22.29 seconds rereading, including its serial mounts. Final rereads cost 3 and 2 ms. The per-service work can overlap other operations, and cached reads are possible.
 
 | Direction | Verification | Disk baseline | Whole job | Max gap | Writes |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -54,9 +54,9 @@ Across these five optimized moves, the external client received **17,213 acknowl
 
 The stream runs finished about 21 seconds earlier on average. Their gap was about 26 ms shorter in one direction and 26 ms longer in the other. With only one observation per direction and mode, there is no evidence here for a consistent cutover gain from disabling the second read.
 
-For a separate receiver-only comparison, `go test ./internal/migration -run '^$' -bench '^BenchmarkDiskStream$' -benchtime=6x -count=5 -benchmem` replays the same 32 MiB wire data against a warm local file. On an Apple M1 Pro the median over five batches was 50.84 ms per receive with readback (8.00 ms inside the reread) and 40.72 ms with stream. This isolates the local cost of the option. It excludes network, CRIU and the stopped path.
+For a separate receiver-only comparison, `python3 -B tools/cmotion.py test -run '^$' -bench '^BenchmarkDiskStream$' -benchtime=6x -count=5 -benchmem` replays the same 32 MiB wire data against a warm local file. On an Apple M1 Pro the median over five batches was 50.84 ms per receive with readback (8.00 ms inside the reread) and 40.72 ms with stream. This isolates the local cost of the option. It excludes network, CRIU and the stopped path.
 
-The first optimized move began with the full source audit. Subsequent runs reused the immediately preceding verified destination as their source reference. The offline report also matched the complete snapshot and generation across every consecutive pair within each deployment. The first live delta in the table includes the baseline. The estimate accounts for the slowest service. Full transfer time, including disk scans and synchronization, is separately accounted for in the [admission decision](design.md#convergence).
+The first optimized move began with the full source audit. Subsequent runs reused the immediately preceding verified destination as their source reference. The offline report also matched the complete snapshot and generation across every consecutive pair within each deployment. The first live delta in the table includes the baseline. The estimate accounts for the slowest service. Full transfer time, including disk scans and synchronization, is separately accounted for in the [admission decision](https://github.com/Blueteam-au/cMotion/blob/main/docs/design.md#convergence).
 
 In the first optimized run the four large CRIU dumps finished in 258–261 ms. The workers exited about 810–833 ms after the final image directories appeared. The last source mount disappeared at about 882 ms. The entire stop step took 913 ms. The final disk transfer including verification took 221 ms, the final memory transfer and mounting took 57 ms, and Docker restore took 224 ms. Verification rereads contributed 2 ms to the final pass. Checking the source exit was material to downtime and protects against concurrent writers.
 

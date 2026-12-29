@@ -61,7 +61,7 @@ To keep direct TCP fixed while changing when the source exits, use the [frozen-s
 
 Use the [paired test results](../../docs/transport-validation.md) as a reference. This is an isolated lab experiment with synthetic data and a patched binary. The normal cMotion build still uses SSH. Neither the patch nor the worker protocol supplies transport encryption. Keep WireGuard enabled, pin both peer keys and use a single /32 per peer on wg0. Never expose the worker port to a public or shared network.
 
-1. In a disposable copy of the sources on **both** hosts, run `patch -p1 < tests/live/direct.patch` before building. Keep the restricted SSH worker usable for control and recovery. Use the 32 MiB SSH module on B and install all the lab Python, Lua and proxy files as in the [guest instructions](README.md).
+1. At the root of the generated [guest tree](README.md#prepare-the-lab) on **both** hosts, run `patch -d cmotion -p1 < tests/live/direct.patch` before building. Keep the restricted SSH worker usable for control and recovery. Use the 32 MiB SSH module on B and install all the lab Python, Lua and proxy files as in the [guest instructions](README.md).
 2. On B permit TCP 19090 and the proxy ports 18080 through 18097 only from A via wg0. Keep the EC2 security groups restricted to the operator and the peer WireGuard endpoint. The two hosts need sufficient room for the applications, snapshots and live images. The measured guests each used 32 GiB of RAM, a 64 GiB root disk and a 24 GiB staging limit.
 3. Render the following configuration on each guest before activation. Set NODE to a or b. Use the same two private addresses on both.
 

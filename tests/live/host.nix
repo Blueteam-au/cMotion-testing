@@ -1,6 +1,6 @@
 # Disposable test guests only. Restrict ingress with a private security group.
 { pkgs, ... }: {
-  imports = [ ../../nix/module.nix ];
+  imports = [ (import ../../nix/module.nix { cmotionSrc = ../../cmotion; }) ];
   services.cmotion = {
     enable = true;
     lazyRestore = true;

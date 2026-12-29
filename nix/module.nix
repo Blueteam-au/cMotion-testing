@@ -1,3 +1,4 @@
+{ cmotionSrc }:
 { lib, config, pkgs, ... }:
 let
   cfg = config.services.cmotion;
@@ -34,7 +35,10 @@ let
     enable = lib.mkEnableOption "cMotion CLI and restricted SSH worker";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ./package.nix { inherit (cfg) lazyRestore volumeTracking; };
+      default = pkgs.callPackage ./package.nix {
+        inherit cmotionSrc;
+        inherit (cfg) lazyRestore volumeTracking;
+      };
     };
     volumeTracking = lib.mkOption {
       type = lib.types.enum [ "full" "verify" "era" ];

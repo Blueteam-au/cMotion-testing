@@ -1,6 +1,6 @@
 # Two-host acceptance test
 
-Run this only on disposable, compatible x86-64 NixOS guests. The test controls Docker, mounts private ext4 files and can deliberately interrupt a migration. The HAProxy instance on A is a test fixture. It accepts unauthenticated synthetic writes from the lab network. A production traffic adapter must meet the [handoff contract](../../docs/operations.md#handoff-contract).
+Run this only on disposable, compatible x86-64 NixOS guests. The test controls Docker, mounts private ext4 files and can deliberately interrupt a migration. The HAProxy instance on A is a test fixture. It accepts unauthenticated synthetic writes from the lab network. A production traffic adapter must meet the [handoff contract](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#handoff-contract).
 
 For a one-way, intercontinental test with a source-local client, follow the [WAN procedure](wan.md).
 
@@ -12,7 +12,15 @@ Use two hosts with at least 4 vCPUs, 16 GiB RAM and 24 GiB encrypted storage. Ke
 
 The operator needs Python 3.11+, SSH and two host aliases `a` and `b` in `lab.conf`, each with a verified host key and administrative login. The test script runs the writer on B and controls A from the workstation. Neither guest needs an unrestricted login to the other.
 
-1. Use fresh guests with a working `/etc/nixos/configuration.nix`, including hardware, storage and network configuration. In a clean directory such as `/etc/c4-lab-system` on each guest, copy that file and its local imports, plus the repository's `main.go`, `go.mod`, `internal/`, `LICENSE`, `NOTICE`, `flake.lock`, `nix/` and `tests/live/`. Copy `tests/live/guest.nix` to `flake.nix` there. Keep private keys outside the directory and Nix store. The [host module](host.nix) enables both optional acceleration paths.
+From the root of the cMotion-testing checkout, prepare **one** guest tree on the workstation. Use a fresh output directory. With no override the command fetches the cMotion revision in [flake.lock](../../flake.lock).
+
+```sh
+make guest OUT="$PWD/.local/guest"
+```
+
+To qualify uncommitted changes, append `CMOTION_SRC=/absolute/path/to/cMotion`. The output contains the CLI sources under `cmotion/`, the guest flake, the pinned nixpkgs input, CRIU patches and tracked lab scripts. Neither guest needs access to private Git repositories. Use the same source for any workstation `make build` step.
+
+1. Use fresh guests with a working `/etc/nixos/configuration.nix`, including hardware, storage and network configuration. Copy the **contents** of the generated directory to an empty directory such as `/etc/c4-lab-system` on each guest. Add the guest's own `configuration.nix` and its local imports there. Keep private keys outside the directory and Nix store. The [host module](host.nix) enables both optional acceleration paths.
 2. Generate a dedicated worker key on A. Install its **public** key on B using the module's `workerPublicKey` option and limit `workerSourceAddress` to A's private address. For this lab `key.nix` on A is an empty module `{}`. On B it has the following form.
 
 ```nix
@@ -100,7 +108,7 @@ Use only the disposable lab with the named service active. Read `cmotion status`
 - To exercise nonconvergence, use `python3 -B tests/live/check.py stalled.json.gz 1 100 --ssh-config lab.conf --target-delta-ms 1 --expect-refusal`. The 1 ms target may be reachable on different hardware. The verifier accepts convergence limits, measured application pressure or an enforced readiness forecast above budget. All require a rollback before the gate closes. Check the receipt to distinguish causes.
 - On A, create `/run/c4-lab-drop-hold` or `/run/c4-lab-drop-activate` immediately before one move. The hook applies the action, removes the marker and drops its acknowledgement. Expect rollback for a failed hold and committed ownership for an ambiguous activation. Use `cmotion recover` for pending work.
 - On A, `python3 interrupt.py restoring` kills only the controller it started, checks the pending job and leaves it for `cmotion recover`. Other phases include `preparing`, `stopped`, `staged` and `cleaning`. Compare the printed snapshot with `/verify` through the proxy after recovery, with no concurrent requests. The `staged` test requires `--stage-stopped` and must roll back. The `cleaning` phase must preserve target ownership.
-- A reboot destroys RAM and staged images. For a deliberate reboot drill preserve the journal and original disk, try `recover` first, then follow the [explicit cold recovery procedure](../../docs/operations.md#incident-recovery). Check all durable records again. Do not replace the volume.
+- A reboot destroys RAM and staged images. For a deliberate reboot drill preserve the journal and original disk, try `recover` first, then follow the [explicit cold recovery procedure](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md#incident-recovery). Check all durable records again. Do not replace the volume.
 
 ## Observe the stopped receiver
 
@@ -118,7 +126,7 @@ For a separate one-host Docker check, run `python3 -B /root/lab/docker_freeze.py
 
 ## Isolate CRIU behavior
 
-In a clean repository checkout on an idle guest, first time stock CRIU, then the pinned local paging build. These tests allocate memory in both the process and the private tmpfs. Use a guest with ample headroom. They never time Docker, volume handoff or traffic routing.
+From the generated system tree on an idle guest, first time stock CRIU, then the pinned local paging build. These tests allocate memory in both the process and the private tmpfs. Use a guest with ample headroom. They never time Docker, volume handoff or traffic routing.
 
 ```sh
 python3 -B tests/live/frozen.py --memory 1024 --parents 3 --hold-ms 1000

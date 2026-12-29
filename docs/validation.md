@@ -40,7 +40,7 @@ The admission settings were `targetDeltaMs = 35`, `maxPauseMs = 1000`, `overhead
 
 [Earlier 8 GiB measurements](results/2026-12-28-8g.csv) covered 16 accelerated moves with the smaller workloads. All 12,683 requests succeeded. Ordinary eager restore and full-disk scans had previously produced a 2,785 ms maximum gap at 40 SQLite writes/s. At 60 SQLite writes/s one earlier run exceeded five seconds. A no-migration sample at that rate already had a 1.65 s worst request. A later attempt refused cutover with a backlogged source even though the last delta took 7 ms. Qualify actual application headroom separately from the transfer target.
 
-These are synthetic single-writer tests on trusted, matching machines. They do not qualify arbitrary images, databases with multiple writers, direct backend sockets, host failure during ongoing writes, independent scheduled jobs or a production routing integration. Use the [operator guide](operations.md) and [reproduction instructions](../tests/live/README.md) before a pilot.
+These are synthetic single-writer tests on trusted, matching machines. They do not qualify arbitrary images, databases with multiple writers, direct backend sockets, host failure during ongoing writes, independent scheduled jobs or a production routing integration. Use the [operator guide](https://github.com/Blueteam-au/cMotion/blob/main/docs/operations.md) and [reproduction instructions](../tests/live/README.md) before a pilot.
 
 ## Baseline I/O
 

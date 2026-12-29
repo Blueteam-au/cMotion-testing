@@ -1,0 +1,40 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Read the pinned CLI revision
+        id: cli
+        env:
+          CAN_READ_CLI: ${{ secrets.CMOTION_READ_TOKEN != '' }}
+        run: |
+          if [ "$CAN_READ_CLI" = true ]; then
+            rev=$(jq -er '.nodes.cmotion.locked.rev' flake.lock)
+            echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Running Python tests only. The private CLI checkout requires CMOTION_READ_TOKEN."
+          fi
+      - if: steps.cli.outputs.rev == ''
+        run: make test-python
+      - if: steps.cli.outputs.rev != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: Blueteam-au/cMotion
+          ref: ${{ steps.cli.outputs.rev }}
+          token: ${{ secrets.CMOTION_READ_TOKEN }}
+          persist-credentials: false
+          path: .local/cli
+      - if: steps.cli.outputs.rev != ''
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: .local/cli/go.mod
+          cache: false
+      - if: steps.cli.outputs.rev != ''
+        run: make check build CMOTION_SRC="$PWD/.local/cli"
